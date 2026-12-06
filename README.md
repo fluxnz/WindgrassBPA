@@ -2,6 +2,8 @@
 
 Windgrass BPA is a read-only Active Directory best practices analyser. It brings information about your domain together in one place, helping you review your environment and investigate findings.
 
+<a href="screenshot.png?raw=1"><img src="screenshot.png" alt="Windgrass BPA dashboard" width="400"></a>
+
 ## Ask AI about your domain
 
 Turn your discovered directory data into answers with **Ask AI**. Enter a question in the header and a configured local AI model can help you explore your environment without digging through individual pages.
