@@ -1,0 +1,258 @@
+@page "/settings/webhooks"
+@page "/settings/email"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@inject SmtpReportingService Email
+@inject WebhookService HookService
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<Webhooks> Logger
+
+@if (!WizardMode)
+{
+    <PageTitle>Webhooks | Windgrass BPA</PageTitle>
+    <section class="dashboard-header"><div><p class="eyebrow">SETTINGS</p><h1>Settings</h1></div></section>
+    <SettingsTabs />
+}
+@if (message is not null) { <p class="@(failed ? "inline-error" : "success-message")" role="status">@message</p> }
+@if (!WizardMode)
+{
+<section class="dashboard-panel">
+    <div class="panel-heading"><h2>Webhook integrations</h2>
+        <div class="actions">
+            <select class="form-control" @bind="newKind" aria-label="Webhook type">
+                @foreach (var kind in WebhookKinds.All) { <option value="@kind">@kind</option> }
+            </select>
+            <button type="button" class="theme-toggle" @onclick="AddAsync" disabled="@busy">Add</button>
+        </div></div>
+    <p class="table-caption">Add as many as you need, even of the same type, each with a unique name. Only enabled webhooks can be chosen for alerts. Secrets are stored protected and are never shown again.</p>
+    @if (hooks.Count == 0) { <p class="empty-state">No webhooks defined.</p> }
+    @foreach (var hook in hooks)
+    {
+        <details class="webhook-card" open="@(hook.Open)">
+            <summary><strong>@hook.Name</strong> · @hook.Kind · <span class="@(hook.Enabled ? "success-message" : "table-caption")">@(hook.Enabled ? "Enabled" : "Disabled")</span></summary>
+            <div class="form-grid">
+                <label>Name <input class="form-control" @bind="hook.Name" maxlength="100" /></label>
+                @if (WebhookKinds.UsesWebhookUrl(hook.Kind))
+                {
+                    <label class="span-all">Webhook URL @(hook.HasSecret ? "(saved; blank keeps it)" : "")
+                        <input class="form-control" type="password" @bind="hook.Secret" autocomplete="new-password" /></label>
+                }
+                else if (hook.Kind == "Telegram")
+                {
+                    <label>Bot token @(hook.HasSecret ? "(saved; blank keeps it)" : "")
+                        <input class="form-control" type="password" @bind="hook.Secret" autocomplete="new-password" /></label>
+                    <label>Chat ID <input class="form-control" @bind="hook.Target" maxlength="200" /></label>
+                }
+                else if (hook.Kind == "Matrix")
+                {
+                    <label>Homeserver URL <input class="form-control" @bind="hook.Url" maxlength="2000" placeholder="https://matrix.example.org" /></label>
+                    <label>Access token @(hook.HasSecret ? "(saved; blank keeps it)" : "")
+                        <input class="form-control" type="password" @bind="hook.Secret" autocomplete="new-password" /></label>
+                    <label>Room ID <input class="form-control" @bind="hook.Target" maxlength="200" placeholder="!room:example.org" /></label>
+                }
+                else if (hook.Kind == "Signal")
+                {
+                    <label>signal-cli REST API URL <input class="form-control" @bind="hook.Url" maxlength="2000" placeholder="http://host:8080" /></label>
+                    <label>Sender number <input class="form-control" @bind="hook.Sender" maxlength="200" placeholder="+15551234567" /></label>
+                    <label>Recipient number or group <input class="form-control" @bind="hook.Target" maxlength="200" /></label>
+                    <label>API token (optional) @(hook.HasSecret ? "(saved; blank keeps it)" : "")
+                        <input class="form-control" type="password" @bind="hook.Secret" autocomplete="new-password" /></label>
+                }
+            </div>
+            <div class="actions">
+                <label><input type="radio" name="enabled-@hook.Id" checked="@hook.Enabled" @onchange="() => hook.Enabled = true" /> Enabled</label>
+                <label><input type="radio" name="enabled-@hook.Id" checked="@(!hook.Enabled)" @onchange="() => hook.Enabled = false" /> Disabled</label>
+                <button type="button" class="btn btn-primary" @onclick="() => SaveHookAsync(hook)" disabled="@busy">Save</button>
+                <button type="button" class="theme-toggle" @onclick="() => TestHookAsync(hook)" disabled="@busy">Send test</button>
+                <button type="button" class="theme-toggle" @onclick="() => DuplicateAsync(hook)" disabled="@busy">Duplicate</button>
+                <button type="button" class="theme-toggle" @onclick="() => DeleteAsync(hook)" disabled="@busy">Delete</button>
+            </div>
+        </details>
+    }
+</section>
+}
+<section class="dashboard-panel">
+    <h2>SMTP (email)</h2>
+    <form @onsubmit="SaveSmtpAsync" @onsubmit:preventDefault>
+        <div class="form-grid">
+            <label>SMTP host <input class="form-control" @bind="host" maxlength="253" /></label>
+            <label>Port <input class="form-control" type="number" @bind="port" min="1" max="65535" /></label>
+            <label>From address <input class="form-control" @bind="from" maxlength="320" /></label>
+            <label>Recipients (comma-separated) <input class="form-control" @bind="recipients" /></label>
+            <label>Username (optional) <input class="form-control" @bind="username" maxlength="320" /></label>
+            <label>Password (blank keeps saved) <input class="form-control" type="password" @bind="password" autocomplete="new-password" /></label>
+        </div>
+        <div class="actions">
+            <label><input type="checkbox" @bind="tls" /> Require STARTTLS</label>
+            @if (!WizardMode) {
+                <button type="submit" class="btn btn-primary" disabled="@busy">Save</button>
+                <button type="button" class="theme-toggle" @onclick="TestSmtpAsync" disabled="@busy">Queue test email</button>
+            }
+        </div>
+    </form>
+</section>
+@if (!WizardMode)
+{
+<section class="dashboard-panel">
+    <h2>Alerts</h2>
+    <p class="table-caption">Choose where alerts are sent. If the chosen webhook is later disabled, alerts fall back to email when SMTP is configured.</p>
+    <form @onsubmit="SaveAlertsAsync" @onsubmit:preventDefault>
+        <div class="form-grid">
+            <label>Send alerts to
+                <select class="form-control" @bind="alertWebhook">
+                    <option value="">Email (SMTP)</option>
+                    @foreach (var hook in hooks.Where(h => h.SavedEnabled))
+                    { <option value="@hook.Id">@hook.Name (@hook.Kind)</option> }
+                </select></label>
+            <label>Alert on locked accounts (one per line)
+                <textarea class="form-control" @bind="accounts" rows="2" maxlength="16000"></textarea></label>
+            <label>Alert on group membership changes (one per line)
+                <textarea class="form-control" @bind="groups" rows="2" maxlength="16000"></textarea></label>
+        </div>
+        <p class="table-caption">These groups are also included in extended DC security audits, alongside built-in privileged groups.</p>
+        <div class="actions"><button type="submit" class="btn btn-primary" disabled="@busy">Save alerts</button></div>
+    </form>
+</section>
+<section class="dashboard-panel"><div class="panel-heading"><h2>Recent deliveries</h2>
+    <button type="button" class="theme-toggle" @onclick="LoadDeliveriesAsync" disabled="@busy">Refresh</button></div>
+    @if (deliveries.Count == 0) { <p class="empty-state">No deliveries.</p> }
+    else { <div class="table-scroll"><table class="data-table"><thead><tr><th>Queued</th><th>Subject</th><th>Status</th><th>Attempts</th><th>Error</th><th></th></tr></thead><tbody>
+        @foreach (var delivery in deliveries)
+        {
+            <tr><td>@delivery.CreatedAtUtc.ToLocalTime().ToString("g")</td><td>@delivery.Subject</td><td>@delivery.Status</td>
+                <td>@delivery.Attempts</td><td>@delivery.Error</td><td>@if (delivery.Status == "Failed")
+                { <button type="button" class="theme-toggle" @onclick="() => RetryAsync(delivery.Id)" disabled="@busy">Retry</button> }</td></tr>
+        }
+    </tbody></table></div> }
+</section>
+}
+@code {
+    [Parameter] public bool WizardMode { get; set; }
+    private sealed class HookEdit
+    {
+        public Guid Id; public string Kind = "", Name = "", Url = "", Target = "", Sender = "", Secret = "";
+        public bool Enabled, HasSecret, SavedEnabled, Open;
+    }
+
+    private readonly List<HookEdit> hooks = [];
+    private string newKind = "Discord", alertWebhook = "";
+    private string host = "", from = "", recipients = "", username = "", password = "", accounts = "", groups = "";
+    private int port = 587;
+    private bool tls = true, busy, failed;
+    private string? message;
+    private List<EmailDeliverySummary> deliveries = [];
+    private string? wizardInitial;
+
+    private static HookEdit ToEdit(WebhookSummary w, bool open = false) => new()
+    {
+        Id = w.Id, Kind = w.Kind, Name = w.Name, Url = w.Url, Target = w.Target, Sender = w.Sender,
+        Enabled = w.Enabled, SavedEnabled = w.Enabled, HasSecret = w.HasSecret, Open = open
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) { message = "SQL Server is not configured."; failed = true; return; }
+        try { await ReloadAsync(); wizardInitial = SmtpState(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load webhook settings."); message = "Webhook settings are unavailable."; failed = true; }
+    }
+
+    private async Task ReloadAsync(Guid? openId = null)
+    {
+        var open = hooks.Where(h => h.Open).Select(h => h.Id).ToHashSet();
+        if (openId is Guid id) open.Add(id);
+        if (!WizardMode)
+        {
+            hooks.Clear();
+            hooks.AddRange((await HookService.ListAsync()).Select(w => ToEdit(w, open.Contains(w.Id))));
+        }
+        var settings = await Email.GetAsync();
+        if (settings is not null)
+        {
+            host = settings.Host; port = settings.Port; tls = settings.UseTls; from = settings.FromAddress;
+            recipients = settings.Recipients; username = settings.UserName ?? ""; accounts = settings.LockedAccounts; groups = settings.SensitiveGroups;
+            alertWebhook = settings.AlertWebhookId?.ToString() ?? "";
+        }
+        if (!WizardMode) await LoadDeliveriesAsync();
+    }
+
+    private async Task LoadDeliveriesAsync()
+    {
+        try { deliveries = await Email.RecentAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load deliveries."); message = "Delivery history is unavailable."; failed = true; }
+    }
+
+    private async Task RunAsync(Func<Task> action, string success, string failure)
+    {
+        if (busy) return;
+        busy = true;
+        try { await action(); message = success; failed = false; }
+        catch (ArgumentException ex) { message = ex.Message; failed = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or Microsoft.EntityFrameworkCore.DbUpdateException or InvalidOperationException or System.Security.Cryptography.CryptographicException or PlatformNotSupportedException)
+        { Logger.LogError("{Action} failed ({ErrorType}).", failure, ex.GetType().Name); message = failure; failed = true; }
+        finally { busy = false; }
+    }
+
+    private Task AddAsync() => RunAsync(async () =>
+    {
+        var created = await HookService.CreateAsync(newKind);
+        await ReloadAsync(created.Id);
+    }, "Webhook added. Complete its settings and save.", "Could not add the webhook.");
+
+    private Task SaveHookAsync(HookEdit hook) => RunAsync(async () =>
+    {
+        await HookService.SaveAsync(new WebhookSummary(hook.Id, hook.Kind, hook.Name, hook.Enabled, hook.Url, hook.Target, hook.Sender, hook.HasSecret), hook.Secret);
+        hook.Secret = "";
+        await ReloadAsync(hook.Id);
+    }, "Webhook saved.", "Could not save the webhook.");
+
+    private Task TestHookAsync(HookEdit hook) => RunAsync(async () =>
+    {
+        await HookService.QueueTestAsync(hook.Id);
+        await LoadDeliveriesAsync();
+    }, "Test message queued; check Recent deliveries. Save changes first.", "Could not queue the test message.");
+
+    private Task DuplicateAsync(HookEdit hook) => RunAsync(async () =>
+    {
+        var copy = await HookService.DuplicateAsync(hook.Id);
+        await ReloadAsync(copy.Id);
+    }, "Duplicated as a disabled webhook; enter its secret and rename it.", "Could not duplicate the webhook.");
+
+    private Task DeleteAsync(HookEdit hook) => RunAsync(async () =>
+    {
+        await HookService.DeleteAsync(hook.Id);
+        await ReloadAsync();
+    }, "Webhook deleted.", "Could not delete the webhook.");
+
+    private Task SaveSmtpAsync() => RunAsync(async () =>
+    {
+        await Email.SaveAsync(new SmtpConfiguration(host, port, tls, from, recipients, username, accounts, groups,
+            Guid.TryParse(alertWebhook, out var id) ? id : null), password);
+        password = "";
+    }, "SMTP settings saved.", "Could not save SMTP settings.");
+
+    private string SmtpState() => System.Text.Json.JsonSerializer.Serialize(new { host, port, tls, from, recipients, username, password });
+    public async Task<bool> SaveForWizardAsync()
+    {
+        if (wizardInitial is null || !DatabaseStatus.ConnectionStringConfigured) return false;
+        if (SmtpState() != wizardInitial) await SaveSmtpAsync();
+        else { failed = false; message = null; }
+        return !failed && !busy;
+    }
+
+    private Task TestSmtpAsync() => RunAsync(async () =>
+    {
+        await Email.QueueTestAsync();
+        await LoadDeliveriesAsync();
+    }, "Test email queued; check Recent deliveries.", "Could not queue the test email. Save SMTP settings first.");
+
+    private Task SaveAlertsAsync() => RunAsync(
+        () => Email.SaveAlertsAsync(accounts, groups, Guid.TryParse(alertWebhook, out var id) ? id : null),
+        "Alert settings saved.", "Could not save alert settings.");
+
+    private Task RetryAsync(Guid id) => RunAsync(async () =>
+    {
+        await Email.RetryAsync(id);
+        await LoadDeliveriesAsync();
+    }, "Delivery queued for retry.", "Could not retry the delivery.");
+}

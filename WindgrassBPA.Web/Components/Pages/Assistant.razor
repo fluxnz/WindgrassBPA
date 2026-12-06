@@ -1,0 +1,13 @@
+@page "/assistant"
+
+<PageTitle>AI Assistant | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">INTELLIGENCE</p><h1>AI Assistant</h1>
+    <p class="lead">Automatic, advisory insights for discovery pages.</p></div></section>
+<section class="dashboard-panel">
+    <h2>How it works</h2>
+    <p>After a completed scan, the discovery service analyzes collected inventory with the selected local model. Insights appear on the dashboard, directory pages, discovery modules and scan history. They are advisory and may be inaccurate; verify them against the underlying data.</p>
+    <p>Automatic analysis is disabled until an administrator selects a local model. Remote profiles are retained for future integrations but never receive discovery data.</p>
+    <AuthorizeView Policy="ConfigureWindgrassBPA"><Authorized>
+        <p><a href="/assistant/settings">Manage assistants and automatic insights</a></p>
+    </Authorized></AuthorizeView>
+</section>

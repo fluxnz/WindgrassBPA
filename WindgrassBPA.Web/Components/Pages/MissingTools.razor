@@ -1,0 +1,132 @@
+@page "/settings/missing-tools"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@using WindgrassBPA.Discovery.PowerShell
+@using WindgrassBPA.Core.Entities
+@using Microsoft.AspNetCore.Components.Authorization
+@inject DomainConfiguration DomainConfiguration
+@inject DirectoryInventoryService Inventory
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DiscoveryReadiness Readiness
+@inject ToolInstallationService Installations
+@inject AuthenticationStateProvider Authentication
+@inject ILogger<MissingTools> Logger
+@implements IDisposable
+
+<PageTitle>Required Tools | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">SETTINGS</p><h1>Settings</h1></div></section>
+<SettingsTabs />
+<section class="dashboard-panel">
+    <div class="panel-heading"><h2>Required Tools</h2>
+        <button type="button" class="theme-toggle" @onclick="LoadAsync">Refresh display</button></div>
+    <p class="table-caption">These checks run on the discovery service host, using its account. The service refreshes them approximately every minute when available; a long scan can delay the next check. Install tools on that host, not just on a domain controller.</p>
+    <p class="table-caption">Install module uses Windows features or RSAT on this host. Windows Update or installation media may be needed, and Windows may require a restart. No Active Directory changes are made.</p>
+    <p class="table-caption">Npcap is optional for Windgrass TCP connect scans and is not installed by Windgrass.</p>
+    @if (message is not null) { <p class="@(failed ? "inline-error" : "success-message")" role="status">@message</p> }
+    @foreach (var request in requests)
+    {
+        <p class="table-caption"><strong>@request.Tool:</strong> @request.Status
+            @if (request.Result is not null) { <span>— @request.Result</span> }
+            <span> (requested by @request.RequestedBy)</span></p>
+    }
+    @if (requests.Any(r => r.Status == "Queued" && DateTimeOffset.UtcNow - r.RequestedAtUtc > TimeSpan.FromSeconds(30)))
+    {
+        <p class="capability-notice">An installation is still queued. Check that the WindgrassBPA Windows Tool Installer service is installed and running on this host.</p>
+    }
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    else if (snapshot?.LastSuccessAtUtc is null)
+    {
+        <p class="empty-state">Tool status has not been collected yet. Check that the discovery service is running, the host is domain joined, and PowerShell 7 is installed.</p>
+        @if (Readiness.GetUnavailableReason() is { } reason) { <p class="inline-error" role="alert">Host check: @reason</p> }
+        @if (snapshot?.Error is not null) { <p class="inline-error" role="alert">@snapshot.Error</p> }
+    }
+    else
+    {
+        <p class="table-caption">Last checked @snapshot.LastSuccessAtUtc.Value.ToLocalTime().ToString("g").</p>
+        @if (snapshot.Error is not null) { <p class="inline-error" role="alert">Latest check failed: @snapshot.Error. Showing the previous result.</p> }
+        @if (DateTimeOffset.UtcNow - snapshot.LastSuccessAtUtc.Value > TimeSpan.FromMinutes(3))
+        { <p class="capability-notice">Tool status may be stale. The service may be busy or stopped.</p> }
+        <div class="table-scroll"><table class="data-table">
+            <thead><tr><th>Tool</th><th>Status</th><th>Details</th><th>Used for</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var item in snapshot.Items)
+                {
+                    var tool = InstallableTools.ForDisplayName(item.Name);
+                    <tr><td>@item.Name</td><td>@item.Type</td><td>@item.Detail</td><td>@item.Related</td><td>
+                        @if (tool is not null && item.Type.EndsWith("unavailable", StringComparison.OrdinalIgnoreCase))
+                        {
+                            <button type="button" class="theme-toggle" @onclick="() => InstallAsync(tool)"
+                                    disabled="@(busy || requests.Any(r => r.Tool == tool && (r.Status is "Queued" or "Running")))">Install module</button>
+                        }
+                    </td></tr>
+                }
+            </tbody>
+        </table></div>
+    }
+</section>
+
+@code {
+    private ModuleInventory? snapshot;
+    private List<ToolInstallRequest> requests = [];
+    private readonly CancellationTokenSource stopping = new();
+    private string? error, message;
+    private bool busy, failed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        _ = RefreshLoopAsync();
+    }
+
+    private async Task RefreshLoopAsync()
+    {
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), stopping.Token);
+                await InvokeAsync(async () => { await LoadAsync(); StateHasChanged(); });
+            }
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+        catch (InvalidOperationException ex) { Logger.LogError(ex, "Could not refresh tool status."); }
+    }
+
+    public void Dispose() { stopping.Cancel(); }
+
+    private async Task InstallAsync(string tool)
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            var user = (await Authentication.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            await Installations.QueueAsync(tool, user);
+            message = "Installation queued. The Windows tool installation service will process it."; failed = false;
+            await LoadAsync();
+        }
+        catch (ArgumentException ex) { message = ex.Message; failed = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or Microsoft.EntityFrameworkCore.DbUpdateException)
+        {
+            Logger.LogError(ex, "Could not queue tool installation.");
+            message = "Could not queue the installation. Check the database and whether another request is already running."; failed = true;
+        }
+        finally { busy = false; }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) { error = "SQL Server is not configured."; return; }
+        try
+        {
+            var domain = await DomainConfiguration.GetAsync() ?? throw new InvalidOperationException("The joined domain is unavailable.");
+            snapshot = await Inventory.GetModuleAsync(domain.Trim().TrimEnd('.').ToLowerInvariant(), PowerShellDiscoveryCommand.ToolAvailability);
+            requests = await Installations.GetAsync();
+            error = null;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            Logger.LogError(ex, "Could not load discovery tool status.");
+            error = "Tool status could not be loaded. Check the domain and database.";
+        }
+    }
+}

@@ -1,0 +1,196 @@
+﻿@page "/settings/scan-scope"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@using Microsoft.EntityFrameworkCore
+@using WindgrassBPA.Core.Entities
+@using WindgrassBPA.Infrastructure.Data
+@inject IDbContextFactory<WindgrassBPADbContext> DatabaseFactory
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DomainConfiguration DomainConfiguration
+@inject ILogger<ScanScopeSettings> Logger
+
+@if (!WizardMode)
+{
+    <PageTitle>Scan scope | Windgrass BPA</PageTitle>
+    <section class="dashboard-header"><div><p class="eyebrow">SETTINGS</p><h1>Settings</h1></div></section>
+    <SettingsTabs />
+}
+@if (message is not null) { <p class="@(failed ? "inline-error" : "success-message")" role="status">@message</p> }
+@if (!DatabaseStatus.ConnectionStringConfigured)
+{
+    <section class="dashboard-panel"><p class="empty-state">Configure SQL Server to manage scan scope.</p></section>
+}
+else if (loaded)
+{
+    <section class="dashboard-panel">
+        <div class="panel-heading"><h2>Service account and extended checks</h2>
+            <span class="table-caption">Everything stays read-only; the account only needs read access.</span></div>
+        <p>Discovery service runs as <strong>@(settings.WorkerIdentity ?? "not reported yet (the service reports it when it starts)")</strong>
+            @if (settings.WorkerIdentityAtUtc is { } seen) { <span class="table-caption">(seen @seen.ToLocalTime().ToString("g"))</span> }
+        </p>
+        @if (settings.WorkerIdentity is null)
+        {
+            <p class="capability-notice" role="status">The discovery service has not reported its account yet. Restart the WindgrassBPADiscovery service, or upgrade to this version, and refresh.</p>
+        }
+        else if (!ScanScope.IsDomainAccount(settings.WorkerIdentity))
+        {
+            <p class="capability-notice" role="status">The service uses a built-in identity, so extended checks cannot run. Choose a domain or group managed service account in the installer, or run
+                <code>Set-WindgrassBPAServiceAccount.ps1 -ServiceAccount DOMAIN\name</code> from the install bundle as an administrator.</p>
+        }
+        <label class="check-row"><input type="checkbox" @bind="settings.ExtendedChecks" disabled="@(!ScanScope.IsDomainAccount(settings.WorkerIdentity))" />
+            Run extended checks on each scan</label>
+        <p class="table-caption">Adds domain controller event logs (7 days), dcdiag and replication detail, DNS server settings, and Group Policy analysis (risky values, SYSVOL password preferences, duplicate and conflicting settings). Scans take longer; results feed Insights, Findings and the Dashboard.</p>
+    </section>
+    <section class="dashboard-panel">
+        <div class="panel-heading"><h2>Organizational unit scope</h2>
+            <span class="table-caption">@(selected.Count == 0 ? "All OUs from the domain root" : $"{selected.Count} OU(s) selected")</span></div>
+        <p class="table-caption">Scope applies only to <strong>Users</strong>, <strong>Computers</strong> and <strong>Groups</strong> collection. Everything else (Group Policy, DNS, sites, domain controllers, relationships, SPNs, compliance and the extended checks) always covers the whole domain. Leave everything unticked to scan from the domain root. Changes apply to the next scan.</p>
+        <div class="check-row" role="radiogroup" aria-label="OU recursion">
+            <label><input type="radio" name="ou-recursion" checked="@recursive" @onchange="() => recursive = true" /> Include child OUs (recursive)</label>
+            <label><input type="radio" name="ou-recursion" checked="@(!recursive)" @onchange="() => recursive = false" /> Selected OUs only (no recursion)</label>
+        </div>
+        @if (nodes.Count == 0) { <p class="empty-state">The OU structure has not been discovered yet. The discovery service reads it automatically when it starts; check that this computer is domain-joined and the WindgrassBPADiscovery service is running, then refresh.</p> }
+        else
+        {
+            <div class="ou-tree" role="tree">
+                <div class="ou-row" role="treeitem">
+                    <button type="button" class="ou-toggle" aria-label="@(expanded.Contains(RootKey) ? "Collapse" : "Expand") @domainLabel" @onclick="() => ToggleExpand(RootKey)">@(expanded.Contains(RootKey) ? "▾" : "▸")</button>
+                    <strong>@domainLabel</strong> <span class="table-caption">(domain root; nothing ticked scans everything)</span>
+                </div>
+                @foreach (var row in VisibleRows())
+                {
+                    <div class="ou-row" role="treeitem" style="padding-left:@(row.Depth * 1.25)rem">
+                        @if (row.Node.Children.Count > 0)
+                        {
+                            <button type="button" class="ou-toggle" aria-label="@(expanded.Contains(row.Node.Dn) ? "Collapse" : "Expand") @row.Node.Name"
+                                    @onclick="() => ToggleExpand(row.Node.Dn)">@(expanded.Contains(row.Node.Dn) ? "▾" : "▸")</button>
+                        }
+                        else { <span class="ou-toggle"></span> }
+                        <label><input type="checkbox" checked="@(row.Inherited || selected.Contains(row.Node.Dn))" disabled="@row.Inherited"
+                                      @onchange="e => ToggleSelect(row.Node.Dn, (bool)(e.Value ?? false))" /> @row.Node.Name</label>
+                    </div>
+                }
+            </div>
+            <div class="actions"><button type="button" class="btn" @onclick="ClearSelection" disabled="@(selected.Count == 0)">Scan all OUs</button></div>
+        }
+    </section>
+    @if (!WizardMode) { <div class="actions"><button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@busy">Save</button></div> }
+}
+
+@code {
+    [Parameter] public bool WizardMode { get; set; }
+    private sealed class Node(string dn, string name) { public string Dn { get; } = dn; public string Name { get; } = name; public List<Node> Children { get; } = []; }
+    private sealed record Row(Node Node, int Depth, bool Inherited);
+
+    private ScanSettings settings = new();
+    private readonly HashSet<string> selected = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> expanded = new(StringComparer.OrdinalIgnoreCase);
+    private List<Node> nodes = [];
+    private bool loaded, settingsAvailable, busy, failed, recursive = true;
+    private string? message;
+    private string? wizardInitial;
+    private const string RootKey = "|domain-root|";
+    private string domainLabel = "Domain";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try
+        {
+            await using var database = await DatabaseFactory.CreateDbContextAsync();
+            settings = await database.ScanSettings.AsNoTracking().SingleOrDefaultAsync(i => i.Id == 1) ?? new ScanSettings();
+            foreach (var dn in ScanScope.Parse(settings.ScopeJson)) selected.Add(dn);
+            recursive = ScanScope.IsRecursive(settings.ScopeJson);
+            var domainName = (await DomainConfiguration.GetAsync(CancellationToken.None))?.Trim().TrimEnd('.').ToLowerInvariant();
+            if (!string.IsNullOrEmpty(domainName)) domainLabel = domainName;
+            var domainId = await database.Domains.AsNoTracking().Where(d => d.DnsRoot == domainName).Select(d => (Guid?)d.Id).FirstOrDefaultAsync();
+            if (domainId is not null)
+            {
+                var generation = await database.DiscoveryModuleSnapshots.AsNoTracking()
+                    .Where(s => s.DomainId == domainId && s.Module == "OrganizationalUnits").Select(s => s.Generation).FirstOrDefaultAsync();
+                if (generation is not null)
+                {
+                    var records = await database.DiscoveryRecords.AsNoTracking()
+                        .Where(r => r.DomainId == domainId && r.Module == "OrganizationalUnits" && r.Generation == generation)
+                        .Select(r => new { r.Name, r.Detail, r.Related }).ToListAsync();
+                    var byDn = records.ToDictionary(r => r.Name, r => new Node(r.Name, r.Detail ?? r.Name), StringComparer.OrdinalIgnoreCase);
+                    foreach (var record in records)
+                    {
+                        if (!string.IsNullOrEmpty(record.Related) && byDn.TryGetValue(record.Related, out var parent)) parent.Children.Add(byDn[record.Name]);
+                        else nodes.Add(byDn[record.Name]);
+                    }
+                    Sort(nodes);
+                    expanded.Add(RootKey);
+                }
+            }
+            settingsAvailable = true;
+            wizardInitial = ScopeState();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load scan settings.");
+            message = "Scan settings could not be loaded."; failed = true;
+        }
+        loaded = true;
+    }
+
+    private static void Sort(List<Node> list)
+    {
+        list.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+        foreach (var node in list) Sort(node.Children);
+    }
+
+    private IEnumerable<Row> VisibleRows()
+    {
+        var rows = new List<Row>();
+        void Walk(Node node, int depth, bool inherited)
+        {
+            rows.Add(new Row(node, depth, inherited));
+            if (!expanded.Contains(node.Dn)) return;
+            var cover = recursive && (inherited || selected.Contains(node.Dn));
+            foreach (var child in node.Children) Walk(child, depth + 1, cover);
+        }
+        if (!expanded.Contains(RootKey)) return rows;
+        foreach (var node in nodes) Walk(node, 1, false);
+        return rows;
+    }
+
+    private void ToggleExpand(string dn) { if (!expanded.Remove(dn)) expanded.Add(dn); }
+    private void ToggleSelect(string dn, bool on) { if (on) selected.Add(dn); else selected.Remove(dn); }
+    private void ClearSelection() => selected.Clear();
+
+    private async Task SaveAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            await using var database = await DatabaseFactory.CreateDbContextAsync();
+            var row = await database.ScanSettings.SingleOrDefaultAsync(i => i.Id == 1);
+            if (row is null) { row = new ScanSettings { Id = 1 }; database.ScanSettings.Add(row); }
+            row.ExtendedChecks = settings.ExtendedChecks && ScanScope.IsDomainAccount(row.WorkerIdentity);
+            row.ScopeJson = ScanScope.Serialize(selected, recursive);
+            await database.SaveChangesAsync();
+            message = "Saved. Changes apply to the next scan."; failed = false;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or DbUpdateException)
+        {
+            Logger.LogError(ex, "Could not save scan settings.");
+            message = "Scan settings could not be saved."; failed = true;
+        }
+        finally { busy = false; }
+    }
+    public async Task<bool> SaveForWizardAsync()
+    {
+        if (!settingsAvailable || !DatabaseStatus.ConnectionStringConfigured) return false;
+        if (ScopeState() != wizardInitial) await SaveAsync();
+        else { failed = false; message = null; }
+        return !failed && !busy;
+    }
+
+    private string ScopeState() => System.Text.Json.JsonSerializer.Serialize(new
+    {
+        settings.ExtendedChecks,
+        recursive,
+        selected = selected.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray()
+    });
+}

@@ -1,0 +1,44 @@
+@page "/privileged-accounts"
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject PrivilegedAccountsService Privileged
+@inject ILogger<PrivilegedAccounts> Logger
+
+<PageTitle>Privileged Accounts | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">DISCOVERY</p><h1>Privileged Accounts</h1></div></section>
+<section class="dashboard-panel">
+    <p class="table-caption">Direct and recursive group members from the latest joined-domain membership collection. Types use collected inventory; a managed service account inferred from its container is not confirmed as a gMSA. Objects outside the selected OU scope or foreign domains may be unresolved. Foreign-domain groups cannot be expanded. Inventory may be incomplete or stale.</p>
+    @if (!DatabaseStatus.ConnectionStringConfigured) { <p class="empty-state">Configure SQL Server to view privileged accounts.</p> }
+    else if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    else if (privileged is null) { <p class="empty-state">Loading privileged accounts…</p> }
+    else
+    {
+        @if (privileged.CollectedAtUtc is { } collected) { <p class="table-caption">Memberships collected @collected.ToLocalTime().ToString("g").</p> }
+        @if (privileged.CollectionError is not null) { <p class="capability-notice" role="status">@privileged.CollectionError Previous data may be shown.</p> }
+        @foreach (var group in privileged.Groups)
+        {
+            <details open><summary><strong>@group.Name</strong> · @group.Members.Count members and nested groups</summary>
+                @if (group.Warning is not null) { <p class="capability-notice">@group.Warning</p> }
+                @if (group.Members.Count == 0 && group.DistinguishedName is not null) { <p class="empty-state">No members collected.</p> }
+                else if (group.Members.Count > 0)
+                {
+                    <div class="table-scroll"><table class="data-table"><thead><tr><th>Member</th><th>Type</th><th>Via group</th></tr></thead><tbody>
+                        @foreach (var member in group.Members) { <tr><td>@member.DistinguishedName</td><td><span class="member-kind member-kind-@(member.Kind is "User" or "Group" or "Computer" or "Unresolved" ? member.Kind.ToLowerInvariant() : "service-account")">@member.Kind</span></td><td>@member.Via</td></tr> }
+                    </tbody></table></div>
+                }
+            </details>
+        }
+    }
+</section>
+
+@code {
+    private string? error;
+    private PrivilegedAccountsView? privileged;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try { privileged = await Privileged.GetAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load privileged accounts."); error = "Privileged accounts are unavailable. Check the domain and database."; }
+    }
+}

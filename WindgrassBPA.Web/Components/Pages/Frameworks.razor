@@ -1,0 +1,206 @@
+@page "/settings/frameworks"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@using Microsoft.EntityFrameworkCore
+@using WindgrassBPA.Core.Entities
+@using WindgrassBPA.Infrastructure.Data
+@inject IDbContextFactory<WindgrassBPADbContext> DatabaseFactory
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<Frameworks> Logger
+@inject ComplianceService Compliance
+
+@if (!WizardMode) {
+    <PageTitle>Frameworks | Windgrass BPA</PageTitle>
+    <section class="dashboard-header"><div><p class="eyebrow">SETTINGS</p><h1>Settings</h1></div></section>
+    <SettingsTabs />
+}
+@if (message is not null) { <p class="@(failed ? "inline-error" : "success-message")" role="status">@message</p> }
+<section class="dashboard-panel">
+    <div class="panel-heading"><h2>Compliance frameworks</h2><span class="table-caption">Selected frameworks are scored on the Compliance page after each scan.</span></div>
+    @if (!DatabaseStatus.ConnectionStringConfigured) { <p class="empty-state">Configure SQL Server to save framework selections.</p> }
+    else if (selected is null && !failed) { <p class="empty-state">Loading…</p> }
+    else if (selected is not null)
+    {
+        <div class="table-scroll"><table class="data-table">
+            <thead><tr><th>Compare</th><th>Framework</th><th>Scope</th><th>Controls</th></tr></thead>
+            <tbody>
+                @foreach (var framework in Catalog)
+                {
+                    <tr @key="framework.Id">
+                        <td><input type="checkbox" aria-label="Compare against @framework.Name" checked="@selected.Contains(framework.Id)"
+                                   @onchange="e => Toggle(framework.Id, (bool)(e.Value ?? false))" /></td>
+                        <td><strong>@framework.Name</strong></td><td>@framework.Scope</td>
+                        <td>@ControlSummary(framework.Id)</td>
+                    </tr>
+                }
+            </tbody>
+        </table></div>
+        @if (!WizardMode) { <div class="actions"><button type="button" class="btn btn-primary" @onclick="SaveAsync" disabled="@busy">Save</button></div> }
+    }
+</section>
+@if (!WizardMode) {
+<section class="dashboard-panel">
+    <div class="panel-heading"><h2>Import controls</h2><span class="table-caption">CSV: @ControlCsv.Header</span></div>
+    <p class="table-caption">CIS, DISA and similar benchmarks are licensed content and are not bundled. Export or transcribe the controls you are entitled to use. A blank EvidenceKey makes the control manual. Re-importing replaces that framework's imported controls. Evidence keys are listed under "Evidence keys" below.</p>
+    <div class="filter-bar">
+        <select class="form-control" @bind="importFramework" aria-label="Framework to import into">
+            @foreach (var framework in Catalog) { <option value="@framework.Id">@framework.Name</option> }
+        </select>
+        <InputFile OnChange="ImportAsync" accept=".csv" class="form-control" aria-label="Controls CSV file" />
+        <button type="button" class="btn" @onclick="ClearAsync" disabled="@busy">Remove imported</button>
+    </div>
+    @if (importErrors.Count > 0) { <ul class="compact-list">@foreach (var line in importErrors.Take(15)) { <li class="inline-error">@line</li> }</ul> }
+</section>
+<section class="dashboard-panel">
+    <details>
+        <summary>Evidence keys</summary>
+        <p class="table-caption">Operators: eq, ne, ge, le, contains, exists, absent. Profiles: DC, Domain (MemberServer controls are marked not applicable).</p>
+        <ul class="compact-list">
+            <li><code>domain:MinPasswordLength, PasswordHistoryCount, MaxPasswordAgeDays, MinPasswordAgeDays, ComplexityEnabled, ReversibleEncryptionEnabled, LockoutThreshold, LockoutDurationMinutes, LockoutObservationMinutes, RecycleBinEnabled, DomainAdminsCount, SchemaAdminsCount, KrbtgtPasswordAgeDays</code></li>
+            <li><code>reg:&lt;path under HKLM&gt;!&lt;value&gt;</code> for the registry values the collector reads (LDAP signing, SMB signing, Lsa, Netlogon, RDP, SCHANNEL, WDigest)</li>
+            <li><code>service:&lt;name&gt;</code> (Status/StartType), <code>smb:EnableSMB1Protocol, EncryptData, RequireSecuritySignature</code>, <code>audit:&lt;subcategory&gt;</code></li>
+            <li><code>port:&lt;number&gt;</code> (open/closed), <code>os:Caption, Build, DaysSinceLastHotfix</code></li>
+        </ul>
+        <p class="table-caption">Ports are checked with a plain TCP connect. An available Nmap installation is used instead, as a connect scan of a fixed port list with no scripts.</p>
+    </details>
+</section>
+<section class="dashboard-panel">
+    <details>
+        <summary>How evidence will be gathered</summary>
+        <ul class="compact-list">
+            <li>Read-only LDAP and AD cmdlets for domain, forest, password and lockout policy, trusts, privileged groups and delegation.</li>
+            <li>Read-only WinRM, CIM/WMI and registry queries on domain controllers for security options, audit policy, services, SMB/LDAP signing and TLS settings.</li>
+            <li>GPO reports and SYSVOL settings to map controls to the policies that set them.</li>
+            <li>Benchmark controls are imported as a read-only catalogue (control ID, setting, expected value) and matched to collected values; controls with no evidence are listed as not assessed and controls without an evidence key as manual.</li>
+        </ul>
+    </details>
+</section>
+}
+
+@code {
+    [Parameter] public bool WizardMode { get; set; }
+    private sealed record FrameworkInfo(string Id, string Name, string Scope);
+
+    private static readonly FrameworkInfo[] Catalog =
+    [
+        new("cis-windows-server-dc", "CIS Benchmark: Windows Server (Domain Controller profile)", "DC operating system and security configuration"),
+        new("cis-ad", "CIS Benchmark: Active Directory Domain Services", "Domain, password and lockout policy, privileged access"),
+        new("ms-ad-best-practices", "Microsoft: Best Practices for Securing Active Directory", "Tiering, privileged groups, delegation, DC hardening"),
+        new("ms-security-baselines", "Microsoft Security Baselines (SCT)", "Group Policy baselines for DCs and member servers"),
+        new("disa-stig", "DISA STIG: Active Directory Domain and Windows Server DC", "Hardening checks and severity categories"),
+        new("nist-800-53", "NIST SP 800-53 (access control and audit families)", "Account management, audit and configuration controls"),
+        new("nzism", "NZISM", "New Zealand Information Security Manual system and access controls"),
+        new("acsc-essential-eight", "ACSC Essential Eight", "Administrative privilege restriction, patching, MFA"),
+        new("iso-27001", "ISO/IEC 27001 Annex A", "Identity, access and logging controls"),
+        new("pci-dss", "PCI DSS", "Identity, access and audit requirements")
+    ];
+
+    private HashSet<string>? selected;
+    private readonly Dictionary<string, int> imported = [];
+    private string importFramework = "cis-windows-server-dc";
+    private List<string> importErrors = [];
+
+    private string ControlSummary(string id)
+    {
+        var count = imported.GetValueOrDefault(id) + (id == ComplianceCatalog.StarterFramework ? ComplianceCatalog.Starter.Count : 0);
+        return count == 0 ? "None imported" : $"{count} controls";
+    }
+
+    private async Task LoadCountsAsync()
+    {
+        foreach (var framework in Catalog) imported[framework.Id] = await Compliance.CountImportedAsync(framework.Id);
+    }
+
+    private async Task ImportAsync(InputFileChangeEventArgs e)
+    {
+        if (busy) return;
+        busy = true; importErrors = [];
+        try
+        {
+            if (e.File.Size > ComplianceService.MaximumImportBytes) { importErrors.Add("The file is larger than 1 MB."); return; }
+            using var reader = new StreamReader(e.File.OpenReadStream(ComplianceService.MaximumImportBytes));
+            var (controls, errors) = ControlCsv.Parse(importFramework, await reader.ReadToEndAsync());
+            importErrors = errors;
+            if (errors.Count > 0) return;
+            var count = await Compliance.ImportAsync(importFramework, controls);
+            await LoadCountsAsync();
+            message = $"Imported {count} controls."; failed = false;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or DbUpdateException or IOException)
+        {
+            Logger.LogError(ex, "Could not import controls.");
+            message = "The controls could not be imported."; failed = true;
+        }
+        finally { busy = false; }
+    }
+
+    private async Task ClearAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try { await Compliance.ClearImportedAsync(importFramework); await LoadCountsAsync(); message = "Imported controls removed."; failed = false; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not remove controls."); message = "The controls could not be removed."; failed = true;
+        }
+        finally { busy = false; }
+    }
+    private string? message;
+    private bool failed, busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try
+        {
+            await using var database = await DatabaseFactory.CreateDbContextAsync();
+            selected = (await database.FrameworkSelections.AsNoTracking().Where(i => i.Enabled).Select(i => i.Id).ToListAsync())
+                .ToHashSet(StringComparer.Ordinal);
+            await LoadCountsAsync();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load framework selections.");
+            message = "Framework selections are unavailable. Check SQL Server and schema provisioning.";
+            failed = true;
+        }
+    }
+
+    private void Toggle(string id, bool on)
+    {
+        if (on) selected!.Add(id); else selected!.Remove(id);
+    }
+
+    private async Task SaveAsync()
+    {
+        if (busy || selected is null) return;
+        busy = true;
+        try
+        {
+            await using var database = await DatabaseFactory.CreateDbContextAsync();
+            var rows = await database.FrameworkSelections.ToDictionaryAsync(i => i.Id);
+            foreach (var framework in Catalog)
+            {
+                var on = selected.Contains(framework.Id);
+                if (rows.TryGetValue(framework.Id, out var row))
+                {
+                    if (row.Enabled != on) { row.Enabled = on; row.UpdatedAtUtc = DateTimeOffset.UtcNow; }
+                }
+                else if (on) database.FrameworkSelections.Add(new FrameworkSelection { Id = framework.Id, Enabled = true });
+            }
+            await database.SaveChangesAsync();
+            message = "Framework selections saved."; failed = false;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or DbUpdateException)
+        {
+            Logger.LogError(ex, "Could not save framework selections.");
+            message = "Framework selections could not be saved."; failed = true;
+        }
+        finally { busy = false; }
+    }
+    public async Task<bool> SaveForWizardAsync()
+    {
+        if (selected is null || !DatabaseStatus.ConnectionStringConfigured) return false;
+        await SaveAsync();
+        return !failed && !busy;
+    }
+}

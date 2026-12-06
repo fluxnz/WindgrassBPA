@@ -1,0 +1,15 @@
+<div class="tabs" role="tablist">
+    <button type="button" role="tab" class="tab @(ai ? "" : "active")" aria-selected="@(!ai)" @onclick="() => ai = false">@DataLabel</button>
+    <button type="button" role="tab" class="tab @(ai ? "active" : "")" aria-selected="@ai" @onclick="() => ai = true">Insights</button>
+</div>
+<div class="tab-body" role="tabpanel">
+    <div hidden="@ai">@ChildContent</div>
+    <div hidden="@(!ai)"><DiscoveryInsight Section="@Section" Embedded="true" /></div>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Section { get; set; } = "";
+    [Parameter] public string DataLabel { get; set; } = "Collected Data";
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    private bool ai;
+}

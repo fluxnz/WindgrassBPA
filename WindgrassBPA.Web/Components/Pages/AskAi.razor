@@ -1,0 +1,68 @@
+@page "/ask-ai"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@implements IDisposable
+@inject AskAiService Ask
+@inject AskAiNavigationState Questions
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<AskAi> Logger
+
+<PageTitle>Ask AI | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">INTELLIGENCE</p><h1>Ask AI</h1>
+    <p class="lead">Ask questions about your discovered directory data using the header. Answers come from the local model and only use data already collected.</p></div></section>
+@if (!DatabaseStatus.ConnectionStringConfigured)
+{
+    <section class="dashboard-panel"><p class="empty-state">Configure SQL Server before asking questions.</p></section>
+}
+else
+{
+    <section class="dashboard-panel">
+        <h2>Question</h2>
+        @if (question is null)
+        {
+            <p class="table-caption">Enter a question in the header. Examples: How many locked accounts are there? What is the password policy?</p>
+        }
+        else { <p style="white-space:pre-wrap">@question</p> }
+        @if (busy) { <p class="table-caption" role="status">Thinking…</p> }
+        @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    </section>
+    @if (answer is not null)
+    {
+        <section class="dashboard-panel">
+            <div class="panel-heading"><h2>Answer</h2><span class="table-caption">Advisory only; verify against the data pages.</span></div>
+            <p style="white-space:pre-wrap">@answer</p>
+        </section>
+    }
+}
+
+@code {
+    private string? question, answer, error;
+    private bool busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Questions.Changed += OnQuestion;
+        await ProcessPendingAsync();
+    }
+
+    private void OnQuestion() => _ = InvokeAsync(async () => { await ProcessPendingAsync(); StateHasChanged(); });
+    public void Dispose() => Questions.Changed -= OnQuestion;
+
+    private async Task ProcessPendingAsync()
+    {
+        if (busy) return;
+        while (Questions.Take() is { } next)
+        {
+            question = next;
+            busy = true; error = null; answer = null;
+            StateHasChanged();
+            try { answer = await Ask.AskAsync(next); }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { error = ex.Message; }
+            catch (Exception ex)
+            {
+                Logger.LogError(ex, "Ask AI failed.");
+                error = "The local model could not answer. Check that it is running and reachable under Settings > AI.";
+            }
+            finally { busy = false; }
+        }
+    }
+}

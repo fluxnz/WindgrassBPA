@@ -1,0 +1,130 @@
+@page "/"
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DirectoryInventoryService Inventory
+@inject MachineDomainJoinStatus DomainJoinStatus
+@inject ILogger<Home> Logger
+@inject ScheduleService Schedules
+@inject AiAssistantProfileService Profiles
+@inject AiConnectionMonitor Monitor
+@using Microsoft.AspNetCore.Authorization
+@inject IAuthorizationService Authorization
+
+<PageTitle>Dashboard | Windgrass BPA</PageTitle>
+
+<section class="dashboard-header">
+    <div class="dashboard-title">
+        <div>
+            <p class="eyebrow">ACTIVE DIRECTORY HYGIENE & DISCOVERY</p>
+            <h1>Dashboard</h1>
+            <p class="lead">A read-only view of your directory and connected infrastructure.</p>
+        </div>
+    </div>
+</section>
+
+@if (DomainJoinStatus.State == DomainJoinState.NotJoined)
+{
+    <section class="dashboard-panel domain-warning" role="status">
+        <span class="safety-icon" aria-hidden="true">!</span>
+        <div>
+            <h2>This computer is not domain-joined</h2>
+            <p>The application can continue to run. Active Directory discovery will be limited until this computer is joined to a domain and the required RSAT tools are installed.</p>
+        </div>
+    </section>
+}
+else if (DomainJoinStatus.State == DomainJoinState.Unknown)
+{
+    <section class="dashboard-panel domain-warning" role="status">
+        <span class="safety-icon" aria-hidden="true">!</span>
+        <div>
+            <h2>Domain membership could not be verified</h2>
+            <p>The application remains available. Check the host configuration before enabling Active Directory discovery.</p>
+        </div>
+    </section>
+}
+
+<div class="summary-grid" aria-label="Discovery summary">
+    <article class="summary-card">
+        <span class="summary-label">Open findings</span>
+        <strong>@(summary is null ? "—" : summary.OpenFindings)</strong>
+        <span class="summary-detail">Open findings from collected inventory</span>
+    </article>
+    <article class="summary-card">
+        <span class="summary-label">Last scan</span>
+        <strong class="status-value">@(summary?.LatestScan?.Status.ToString() ?? "Not run")</strong>
+        <span class="summary-detail">@(summary?.LatestScan?.StartedAtUtc.ToLocalTime().ToString("g") ?? "No scan has run")</span>
+    </article>
+    <article class="summary-card">
+        <span class="summary-label">Reports</span>
+        @if (canViewReports)
+        {
+            @if (reportsError is not null) { <span class="inline-error">@reportsError</span> }
+            else if (upcomingReports.Count == 0) { <span class="summary-detail">No scheduled reports</span> }
+            else { @foreach (var report in upcomingReports) { <span class="summary-detail">@report.Name — @report.NextRunAtUtc.ToLocalTime().ToString("g")</span> } }
+        }
+        else { <span class="summary-detail">Setup administrators only</span> }
+    </article>
+    <article class="summary-card">
+        <span class="summary-label">Current AI model</span>
+        <strong class="status-value">@aiModel</strong>
+        <span class="summary-detail">@aiStatus</span>
+    </article>
+</div>
+
+@if (summaryError is not null)
+{
+    <p class="inline-error" role="status">@summaryError</p>
+}
+
+<DiscoveryInsight Section="Dashboard" />
+
+@code {
+    private DirectorySummary? summary;
+    private string? summaryError;
+    private List<UpcomingReport> upcomingReports = [];
+    private string? reportsError;
+    private bool canViewReports;
+    private string aiModel = "None selected", aiStatus = "Not configured";
+    [CascadingParameter] private Task<AuthenticationState>? AuthenticationState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured)
+        {
+            return;
+        }
+
+        try
+        {
+            summary = await Inventory.GetSummaryAsync();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load the dashboard inventory summary.");
+            summaryError = "Live directory totals are unavailable. Check SQL Server connectivity and schema provisioning.";
+        }
+        canViewReports = AuthenticationState is not null &&
+            (await Authorization.AuthorizeAsync((await AuthenticationState).User, "ConfigureWindgrassBPA")).Succeeded;
+        if (canViewReports)
+        {
+            try { upcomingReports = await Schedules.UpcomingReportsAsync(); }
+            catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+            { Logger.LogError(ex, "Could not load upcoming reports."); reportsError = "Upcoming reports unavailable."; }
+        }
+        try
+        {
+            var activeId = await Profiles.GetInsightProfileIdAsync();
+            if (activeId is not null)
+            {
+                var profile = (await Profiles.GetAsync()).SingleOrDefault(p => p.Id == activeId);
+                aiModel = profile?.Model ?? "Profile unavailable";
+                var known = profile is null ? null : Monitor.Get(profile.Id);
+                if (profile is not null && known is null) { aiStatus = "Checking connection"; await InvokeAsync(StateHasChanged); known = await Monitor.CheckLocalAsync(profile); }
+                aiStatus = profile is null ? "Not connected" : known is { Connected: true } ? $"Connected · checked {known.CheckedAt.ToLocalTime():t}"
+                    : $"Not connected · checked {known?.CheckedAt.ToLocalTime():t}";
+            }
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load the active AI model."); aiModel = "Unavailable"; aiStatus = "Configuration unavailable"; }
+    }
+
+}

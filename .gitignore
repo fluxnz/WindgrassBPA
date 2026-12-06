@@ -1,0 +1,17 @@
+**/bin/
+**/obj/
+.vs/
+artifacts/
+TestResults/
+*.user
+*.suo
+*.log
+*.bak
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+.env.*
+appsettings.*.local.json
+/SQLEXPR_x64_ENU.exe

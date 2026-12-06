@@ -1,0 +1,62 @@
+@inject ScheduleService Schedules
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<ScheduleEditor> Logger
+
+@if (Flat) { @Body }
+else { <details><summary>Schedule</summary>@Body</details> }
+@code {
+    private RenderFragment Body => @<text>
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    <div class="filter-bar">
+        <select class="form-control" @bind="minutes" aria-label="Repeat">
+            <option value="0">@OffLabel</option><option value="5">Every 5 minutes</option><option value="15">Every 15 minutes</option>
+            <option value="30">Every 30 minutes</option><option value="60">Every hour</option>
+            <option value="180">Every 3 hours</option><option value="360">Every 6 hours</option>
+            <option value="720">Every 12 hours</option><option value="1440">Every day</option><option value="10080">Every week</option>
+        </select>
+        @if (!WizardMode) { <button type="button" class="theme-toggle" @onclick="SaveAsync" disabled="@busy">Save</button> }
+        @if (schedule is not null) { <span class="table-caption">Next run: @schedule.NextRunAtUtc.ToLocalTime().ToString("g")</span> }
+    </div>
+    @if (schedule?.LastError is not null) { <p class="inline-error">@schedule.LastError</p> }
+    </text>;
+
+    [Parameter] public bool Ai { get; set; }
+    [Parameter] public bool Flat { get; set; }
+    [Parameter] public bool WizardMode { get; set; }
+    [Parameter] public string OffLabel { get; set; } = "Off";
+    [Parameter] public Guid? ReportId { get; set; }
+    private WindgrassBPA.Core.Entities.TaskSchedule? schedule;
+    private int minutes;
+    private int initialMinutes;
+    private bool busy, loaded, parametersLoaded, loadedAi;
+    private Guid? loadedReportId;
+    private string? error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        if (parametersLoaded && loadedAi == Ai && loadedReportId == ReportId) return;
+        loaded = false;
+        try { schedule = await LoadScheduleAsync(); minutes = initialMinutes = schedule?.IntervalMinutes ?? 0; error = null; loaded = parametersLoaded = true; loadedAi = Ai; loadedReportId = ReportId; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { parametersLoaded = false; Logger.LogError(ex, "Could not load schedule."); error = "Schedule unavailable. Check the domain and database."; }
+    }
+    private Task<WindgrassBPA.Core.Entities.TaskSchedule?> LoadScheduleAsync() => Ai ? Schedules.GetAiAsync() : Schedules.GetAsync(ReportId);
+    private async Task SaveAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try { if (Ai) await Schedules.SaveAiAsync(minutes); else await Schedules.SaveAsync(ReportId, minutes); schedule = await LoadScheduleAsync(); initialMinutes = minutes; error = null; }
+        catch (ArgumentException ex) { error = ex.Message; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or Microsoft.EntityFrameworkCore.DbUpdateException)
+        { Logger.LogError(ex, "Could not save schedule."); error = "Could not save the schedule. Refresh and check the domain and database."; }
+        finally { busy = false; }
+    }
+    public async Task<bool> SaveForWizardAsync()
+    {
+        if (!loaded || !DatabaseStatus.ConnectionStringConfigured) return false;
+        if (minutes != initialMinutes) await SaveAsync();
+        else error = null;
+        return error is null && !busy;
+    }
+}

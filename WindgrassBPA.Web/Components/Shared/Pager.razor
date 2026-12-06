@@ -1,0 +1,18 @@
+@if (Total > PageSize)
+{
+    <div class="pager" role="navigation" aria-label="Pages">
+        <button type="button" @onclick="() => Go(Page - 1)" disabled="@(Page <= 0)" aria-label="Previous page" title="Previous page">&lsaquo;</button>
+        <span>@(Page + 1) / @PageCount</span>
+        <button type="button" @onclick="() => Go(Page + 1)" disabled="@(Page + 1 >= PageCount)" aria-label="Next page" title="Next page">&rsaquo;</button>
+    </div>
+}
+
+@code {
+    public const int DefaultPageSize = 20;
+    [Parameter] public int Page { get; set; }
+    [Parameter] public int Total { get; set; }
+    [Parameter] public int PageSize { get; set; } = DefaultPageSize;
+    [Parameter] public EventCallback<int> PageChanged { get; set; }
+    private int PageCount => Math.Max(1, (Total + PageSize - 1) / PageSize);
+    private Task Go(int page) => page < 0 || page >= PageCount ? Task.CompletedTask : PageChanged.InvokeAsync(page);
+}

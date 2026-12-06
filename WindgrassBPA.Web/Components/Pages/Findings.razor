@@ -1,0 +1,108 @@
+﻿@page "/findings"
+@using WindgrassBPA.Core.Entities
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DirectoryInventoryService Inventory
+@inject ILogger<Findings> Logger
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
+@using Microsoft.AspNetCore.Authorization
+
+<PageTitle>Findings | Windgrass BPA</PageTitle>
+
+<section class="dashboard-header">
+    <div>
+        <p class="eyebrow">INTELLIGENCE</p>
+        <h1>Findings</h1>
+        <p class="lead">Key changes to resolve, combined from each section's insights.</p>
+    </div>
+</section>
+
+<section class="dashboard-panel">
+    <h2>Open Findings</h2>
+    @if (!DatabaseStatus.ConnectionStringConfigured)
+    {
+        <p class="empty-state">Configure SQL Server before findings can be stored.</p>
+    }
+    else if (error is not null)
+    {
+        <p class="inline-error" role="alert">@error</p>
+    }
+    else if (findings is null)
+    {
+        <p class="empty-state">Loading findings…</p>
+    }
+    else if (OpenFindings.Count > 0)
+    {
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr><th>Severity</th><th>Finding</th><th>Category / source</th><th>Status</th><th>Detected</th></tr></thead>
+                <tbody>
+                    @foreach (var finding in OpenFindings)
+                    {
+                        <tr @key="finding.Id">
+                            <td>@finding.Severity</td><td><strong>@finding.Title</strong><small class="table-secondary">@finding.Description</small>
+                                @if (!string.IsNullOrWhiteSpace(finding.Evidence)) { <small class="table-secondary">Evidence: @finding.Evidence</small> }
+                                @if (finding.Note is not null) { <small class="table-secondary">@finding.Note</small> }</td>
+                            <td>@finding.Source</td><td>@finding.Status</td><td>@finding.Detected.ToLocalTime().ToString("g")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    @if (authorized && aiFindings is not null)
+    {
+        var resolvedAi = aiFindings.Where(item => item.Status == FindingStatus.Resolved).ToList();
+        <details>
+            <summary>Resolved (@resolvedAi.Count)</summary>
+            <div class="table-scroll">
+                <table class="data-table">
+                    <thead><tr><th>Finding</th><th>Source</th><th>Note</th></tr></thead>
+                    <tbody>
+                        @foreach (var finding in resolvedAi)
+                        {
+                            <tr @key="finding.Id"><td>@finding.Title</td><td>@finding.Source</td><td>@finding.AssessmentNote</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </details>
+        <p class="table-caption">A finding is resolved once its section's insight no longer reports it. Advisory only; verify before acting.</p>
+    }
+    else if (!authorized) { <p class="table-caption">AI finding details are available to setup administrators.</p> }
+</section>
+
+@code {
+    private sealed record FindingRow(Guid Id, FindingSeverity Severity, string Title, string Description, string Source,
+        FindingStatus Status, DateTimeOffset Detected, string? Evidence, string? Note);
+    private List<Finding>? findings;
+    private List<AiFinding>? aiFindings;
+    private string? error;
+    private bool authorized;
+    private List<FindingRow> OpenFindings =>
+        (findings ?? []).Select(f => new FindingRow(f.Id, f.Severity, f.Title, f.Description, f.Category, f.Status, f.DetectedAtUtc, null, null))
+        .Concat((aiFindings ?? []).Where(f => f.Status is not (FindingStatus.Resolved or FindingStatus.Accepted))
+            .Select(f => new FindingRow(f.Id, f.Severity, f.Title, f.Description, f.Source, f.Status, f.DetectedAtUtc, f.Evidence, f.AssessmentNote)))
+        .OrderByDescending(f => f.Severity).ThenByDescending(f => f.Detected).ToList();
+    [CascadingParameter] private Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? AuthenticationState { get; set; }
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured)
+        {
+            return;
+        }
+
+        try
+        {
+            findings = await Inventory.GetFindingsAsync();
+            authorized = AuthenticationState is not null &&
+                (await Authorization.AuthorizeAsync((await AuthenticationState).User, "ConfigureWindgrassBPA")).Succeeded;
+            if (authorized) aiFindings = await Inventory.GetAiFindingsAsync();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load directory findings.");
+            error = "Findings are unavailable. Check SQL Server connectivity and schema provisioning.";
+        }
+    }
+}

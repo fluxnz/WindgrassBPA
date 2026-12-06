@@ -1,0 +1,32 @@
+@inject IServiceProvider Services
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject NavigationManager Navigation
+@inject ILogger<SetupPrompt> Logger
+
+@if (error is not null)
+{
+    <p class="inline-error" role="alert">@error</p>
+}
+else if (show && !IsWizard)
+{
+    <WindgrassBPA.Web.Components.Pages.SetupWizard Embedded="true" OnClose="() => show = false" />
+}
+
+@code {
+    private bool show;
+    private string? error;
+    private bool IsWizard => Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0]
+        .TrimEnd('/').Equals("setup-wizard", StringComparison.OrdinalIgnoreCase);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured || IsWizard)
+            return;
+        try { show = !await Services.GetRequiredService<SetupWizardService>().IsCompleteAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not check first-time setup.");
+            error = "First-time setup status is unavailable. Check the database and schema.";
+        }
+    }
+}

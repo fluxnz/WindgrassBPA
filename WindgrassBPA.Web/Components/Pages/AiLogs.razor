@@ -1,0 +1,181 @@
+@page "/ai-logs"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@implements IAsyncDisposable
+@inject AiActivityService Activity
+@inject ILogger<AiLogs> Logger
+
+<PageTitle>AI Logs | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">INTELLIGENCE</p><h1>AI Logs</h1>
+    <p class="lead">Discovery analysis progress, prompts and responses.</p></div></section>
+<section class="dashboard-panel">
+    <div class="panel-heading"><h2>Current activity</h2><button class="theme-toggle" @onclick="RefreshAsync" disabled="@loading">Refresh</button></div>
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    @if (view is null)
+    {
+        @if (error is null) { <p class="empty-state">Loading AI activity...</p> }
+    }
+    else
+    {
+        <p class="table-caption">@view.Status Updates every 5 seconds.</p>
+        @if (view.Activity is { } current)
+        {
+            <p class="ai-activity-status"><strong>@ActivityLabel(current.Status)</strong> · @current.Section · @current.Model</p>
+            <p class="table-caption">Started @current.StartedAtUtc.ToLocalTime().ToString("g"); last update @current.UpdatedAtUtc.ToLocalTime().ToString("g").
+                This is the last recorded state; it may be stale if the discovery service has stopped.</p>
+            @if (current.Error is not null) { <p class="inline-error" role="alert">@current.Error</p> }
+            @if (current.HasPrompt || current.HasResponse)
+            {
+                <button class="theme-toggle" @onclick="() => LoadMessagesAsync(current.RunId)" disabled="@loadingMessages">View prompt and response</button>
+                @if (messages is not null && messagesRunId == current.RunId)
+                {
+                    <details><summary>System instruction</summary><pre class="ai-prompt">@AiAssistantClient.SystemInstruction</pre></details>
+                    @if (messages.Prompt is not null) { <details open><summary>Discovery prompt</summary><pre class="ai-prompt">@messages.Prompt</pre></details> }
+                    @if (messages.Response is not null) { <details open><summary>Model response</summary><AiOutput Text="@messages.Response" /></details> }
+                    else { <p class="table-caption">No response has been recorded yet.</p> }
+                }
+            }
+        }
+        else { <p class="empty-state">No discovery AI activity has been recorded yet.</p> }
+    }
+</section>
+@if (view?.LastFailure is { } failure)
+{
+    <section class="dashboard-panel">
+        <div class="panel-heading"><h2>Last failure</h2></div>
+        <p class="ai-activity-status"><strong>@failure.Section</strong> · @failure.Model · @failure.UpdatedAtUtc.ToLocalTime().ToString("g")</p>
+        @if (failure.Error is not null) { <p class="inline-error" role="alert">@failure.Error</p> }
+        <button class="theme-toggle" @onclick="() => LoadFailureAsync(failure.RunId)">View prompt and response</button>
+        @if (failureMessages is not null && failureRunId == failure.RunId)
+        {
+            @if (failureMessages.Prompt is not null) { <details><summary>Prompt sent</summary><pre class="ai-prompt">@failureMessages.Prompt</pre></details> }
+            @if (failureMessages.Response is not null) { <details open><summary>Model response (not accepted)</summary><pre class="ai-prompt">@failureMessages.Response</pre></details> }
+            else { <p class="table-caption">The model returned no usable response (for example a timeout or connection error).</p> }
+        }
+    </section>
+}
+@if (view is { Sections.Count: > 0 })
+{
+    <section class="dashboard-panel"><h2>Discovery sections</h2>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Section</th><th>Status</th><th>Latest response</th></tr></thead><tbody>
+            @foreach (var item in view.Sections)
+            {
+                <tr @key="item.Section"><td>@item.Section</td><td>@item.Status</td><td>
+                    @if (item.Error is not null) { <span class="inline-error">@item.Error</span> }
+                    @if (item.Response is not null) { <details><summary>View response</summary><AiOutput Text="@item.Response" /></details> }
+                    @if (item.Error is null && item.Response is null) { <span>—</span> }
+                </td></tr>
+            }
+        </tbody></table></div>
+    </section>
+}
+
+@code {
+    private AiActivityView? view;
+    private AiActivityMessages? messages;
+    private Guid? messagesRunId;
+    private AiActivityMessages? failureMessages;
+    private Guid? failureRunId;
+    private string? error;
+    private bool loading, loadingMessages;
+    private CancellationTokenSource? refreshCancellation;
+    private Task? refreshTask;
+
+    protected override Task OnInitializedAsync() => LoadAsync(CancellationToken.None);
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            refreshCancellation = new CancellationTokenSource();
+            refreshTask = RefreshLoopAsync(refreshCancellation.Token);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task RefreshLoopAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+                await InvokeAsync(async () => { await LoadAsync(token); StateHasChanged(); });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private Task RefreshAsync() => LoadAsync(CancellationToken.None);
+
+    private async Task LoadAsync(CancellationToken token)
+    {
+        if (loading) return;
+        loading = true;
+        try
+        {
+            var next = await Activity.GetAsync(token);
+            if (next.Activity?.RunId != messagesRunId) { messages = null; messagesRunId = null; }
+            else if (messages is not null && next.Activity?.HasResponse == true && messages.Response is null)
+            {
+                messages = await Activity.GetMessagesAsync(next.Activity.RunId, token);
+                if (messages is null) messagesRunId = null;
+            }
+            view = next;
+            error = null;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load AI activity.");
+            error = "AI logs are unavailable. Check SQL Server and schema provisioning.";
+        }
+        finally { loading = false; }
+    }
+
+    private async Task LoadFailureAsync(Guid runId)
+    {
+        try { failureMessages = await Activity.GetMessagesAsync(runId); failureRunId = runId; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load the AI failure details.");
+            error = "The failed prompt and response could not be loaded.";
+        }
+    }
+
+    private async Task LoadMessagesAsync(Guid runId)
+    {
+        if (loadingMessages) return;
+        loadingMessages = true;
+        try
+        {
+            var result = await Activity.GetMessagesAsync(runId);
+            if (result is null || view?.Activity?.RunId != runId)
+            {
+                messages = null; messagesRunId = null;
+                error = "The activity changed. Refresh to view the current prompt.";
+            }
+            else { messages = result; messagesRunId = runId; error = null; }
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load AI activity messages.");
+            error = "The AI prompt and response could not be loaded.";
+        }
+        finally { loadingMessages = false; }
+    }
+
+    private static string ActivityLabel(string status) => status switch
+    {
+        "Preparing" => "Preparing discovery data",
+        "Waiting" => "Waiting for model response",
+        "Completed" => "Completed",
+        "Failed" => "Failed; retry scheduled",
+        "Interrupted" => "Interrupted",
+        _ => status
+    };
+
+    public async ValueTask DisposeAsync()
+    {
+        if (refreshCancellation is null) return;
+        refreshCancellation.Cancel();
+        if (refreshTask is not null) await refreshTask;
+        refreshCancellation.Dispose();
+    }
+}

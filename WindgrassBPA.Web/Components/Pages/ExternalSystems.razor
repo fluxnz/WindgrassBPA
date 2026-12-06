@@ -1,0 +1,126 @@
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@using WindgrassBPA.Core.Entities
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ExternalSystemService Systems
+@inject ExternalSystemProbe Probe
+@inject ILogger<ExternalSystems> Logger
+
+<PageTitle>External Systems | Windgrass BPA</PageTitle>
+<section class="dashboard-header">
+    <div><p class="eyebrow">INTELLIGENCE</p><h1>External Systems</h1>
+        <p class="lead">Maintain a directory of external systems and manually test HTTP connectivity.</p></div>
+</section>
+<section class="dashboard-panel">
+    <h2>Add a system</h2>
+    <p>Only setup administrators can manage and test these systems. A test sends an unauthenticated HTTP HEAD request to the saved address; redirects are not followed. No directory data is sent. Links must not contain credentials, query parameters, or fragments.</p>
+    @if (!DatabaseStatus.ConnectionStringConfigured)
+    {
+        <p class="empty-state">SQL Server is required to store external systems.</p>
+    }
+    else
+    {
+        <form @onsubmit="AddAsync" @onsubmit:preventDefault>
+            <label for="system-name">Name</label>
+            <input id="system-name" class="form-control" @bind="name" maxlength="200" required />
+            <label for="system-address">HTTP(S) address</label>
+            <input id="system-address" class="form-control" @bind="address" maxlength="2048" required />
+            <label for="system-description">Description (optional)</label>
+            <input id="system-description" class="form-control" @bind="description" maxlength="1000" />
+            <button type="submit" class="btn btn-primary" disabled="@busy">Add system</button>
+        </form>
+    }
+    @if (message is not null) { <p class="inline-error" role="alert">@message</p> }
+</section>
+<section class="dashboard-panel">
+    <h2>Saved systems</h2>
+    @if (systems is { Count: > 0 })
+    {
+        <div class="table-scroll"><table class="data-table">
+            <thead><tr><th>Name</th><th>Address</th><th>Description</th><th>Last test</th><th></th></tr></thead>
+            <tbody>
+                @foreach (var item in systems)
+                {
+                    <tr @key="item.Id"><td>@item.Name</td>
+                        <td><a href="@item.Address" target="_blank" rel="noopener noreferrer">@item.Address</a></td>
+                        <td>@item.Description</td><td>@(testResults.GetValueOrDefault(item.Id) ?? "Not tested")</td>
+                        <td><button type="button" class="theme-toggle" @onclick="() => TestAsync(item)" disabled="@busy">Test</button>
+                            <button type="button" class="theme-toggle" @onclick="() => DeleteAsync(item.Id)" disabled="@busy">Remove</button></td></tr>
+                }
+            </tbody>
+        </table></div>
+    }
+    else if (systems is not null) { <p class="empty-state">No external systems have been added.</p> }
+</section>
+
+@code {
+    private List<ExternalSystem>? systems;
+    private string name = "";
+    private string address = "";
+    private string? description;
+    private string? message;
+    private bool busy;
+    private readonly Dictionary<Guid, string> testResults = new();
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try { systems = await Systems.GetAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load external systems.");
+            message = "External systems are unavailable. Check SQL Server and schema provisioning.";
+        }
+    }
+
+    private async Task AddAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            await Systems.AddAsync(name, address, description);
+            name = address = "";
+            description = message = null;
+            await LoadAsync();
+        }
+        catch (ArgumentException ex) { message = ex.Message; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not save an external system.");
+            message = "The external system could not be saved.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        if (busy) return;
+        busy = true;
+        try { await Systems.DeleteAsync(id); testResults.Remove(id); message = null; await LoadAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not remove external system {SystemId}.", id);
+            message = "The external system could not be removed.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task TestAsync(ExternalSystem system)
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            var statusCode = await Probe.TestAsync(system.Address);
+            testResults[system.Id] = $"HTTP {statusCode} (no credentials sent)";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or ArgumentException)
+        {
+            Logger.LogWarning(ex, "Connectivity check failed for external system {SystemId}.", system.Id);
+            testResults[system.Id] = "Connection failed or timed out.";
+        }
+        finally { busy = false; }
+    }
+}

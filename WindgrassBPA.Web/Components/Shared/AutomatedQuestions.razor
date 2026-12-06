@@ -1,0 +1,88 @@
+@inject AutomatedQuestionService Automated
+@inject WebhookService Webhooks
+@inject ILogger<AutomatedQuestions> Logger
+
+<section class="dashboard-panel">
+    <h2>Automated questions</h2>
+    <p class="table-caption">Run a question on a schedule and send its answer to an enabled webhook. The question and directory-derived answer leave this application for the selected destination. Webhook messages are limited to 1,900 characters and longer answers are truncated. Delivery status is shown under Settings → Webhooks.</p>
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    @if (message is not null) { <p class="success-message" role="status">@message</p> }
+    <form @onsubmit="SaveAsync" @onsubmit:preventDefault>
+        <label>Question <textarea class="form-control" rows="2" maxlength="@AskAiService.MaxQuestionLength" @bind="question"></textarea></label>
+        <div class="form-grid">
+            <label>Webhook <select class="form-control" @bind="webhookId">
+                <option value="">Select an enabled webhook</option>
+                @foreach (var hook in hooks.Where(h => h.Enabled)) { <option value="@hook.Id">@hook.Name (@hook.Kind)</option> }
+            </select></label>
+            <label>Repeat <select class="form-control" @bind="interval">
+                <option value="5">Every 5 minutes</option><option value="15">Every 15 minutes</option>
+                <option value="30">Every 30 minutes</option><option value="60">Every hour</option>
+                <option value="180">Every 3 hours</option><option value="360">Every 6 hours</option>
+                <option value="720">Every 12 hours</option><option value="1440">Every day</option><option value="10080">Every week</option>
+            </select></label>
+        </div>
+        <div class="actions"><label><input type="checkbox" @bind="enabled" /> Enabled</label>
+            <button class="btn btn-primary" type="submit" disabled="@saving">@(editingId is null ? "Add question" : "Save question")</button>
+            @if (editingId is not null) { <button type="button" class="theme-toggle" @onclick="Reset">Cancel edit</button> }
+        </div>
+    </form>
+    @if (questions.Count == 0) { <p class="empty-state">No automated questions configured.</p> }
+    else
+    {
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Question</th><th>Webhook</th><th>Schedule</th><th>Next run</th><th>Last result</th><th></th></tr></thead><tbody>
+            @foreach (var item in questions)
+            {
+                <tr><td>@item.Question</td><td>@(hooks.FirstOrDefault(h => h.Id == item.WebhookId)?.Name ?? "Missing webhook")</td>
+                    <td>@(item.Enabled ? $"Every {item.IntervalMinutes} minutes" : "Disabled")</td>
+                    <td>@(item.Running ? "Running" : item.Enabled ? item.NextRunAtUtc.ToLocalTime().ToString("g") : "—")</td>
+                    <td>@(item.LastError ?? (item.LastRunAtUtc is null ? "Not run" : $"Answer queued {item.LastRunAtUtc.Value.ToLocalTime():g}"))</td>
+                    <td><button type="button" class="theme-toggle" @onclick="() => Edit(item)" disabled="@item.Running">Edit</button>
+                        <button type="button" class="theme-toggle" @onclick="() => DeleteAsync(item.Id)" disabled="@item.Running">Delete</button></td></tr>
+            }
+        </tbody></table></div>
+    }
+</section>
+
+@code {
+    private List<WindgrassBPA.Core.Entities.AutomatedQuestion> questions = [];
+    private List<WebhookSummary> hooks = [];
+    private Guid? editingId;
+    private string question = "", webhookId = "";
+    private int interval = 1440;
+    private bool enabled = true, saving;
+    private string? error, message;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private async Task LoadAsync()
+    {
+        try { hooks = await Webhooks.ListAsync(); questions = await Automated.ListAsync(); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load automated questions."); error = "Automated questions are unavailable. Check the domain and database."; }
+    }
+    private void Reset() { editingId = null; question = ""; webhookId = ""; interval = 1440; enabled = true; }
+    private void Edit(WindgrassBPA.Core.Entities.AutomatedQuestion item)
+    { editingId = item.Id; question = item.Question; webhookId = item.WebhookId.ToString(); interval = item.IntervalMinutes; enabled = item.Enabled; }
+    private async Task SaveAsync()
+    {
+        if (saving) return;
+        saving = true; error = null; message = null;
+        try
+        {
+            if (!Guid.TryParse(webhookId, out var id)) throw new ArgumentException("Select an enabled webhook.");
+            await Automated.SaveAsync(editingId, question, id, interval, enabled);
+            Reset(); await LoadAsync();
+            if (error is null) message = "Question saved.";
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { error = ex.Message; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or Microsoft.EntityFrameworkCore.DbUpdateException)
+        { Logger.LogError(ex, "Could not save an automated question."); error = "The question could not be saved."; }
+        finally { saving = false; }
+    }
+    private async Task DeleteAsync(Guid id)
+    {
+        try { await Automated.DeleteAsync(id); if (editingId == id) Reset(); await LoadAsync(); }
+        catch (Exception ex) when (ex is InvalidOperationException) { error = ex.Message; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or Microsoft.EntityFrameworkCore.DbUpdateException)
+        { Logger.LogError(ex, "Could not delete an automated question."); error = "The question could not be deleted."; }
+    }
+}

@@ -1,0 +1,109 @@
+@page "/setup-wizard"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@inject SetupWizardService Wizard
+@inject NavigationManager Navigation
+@inject ILogger<SetupWizard> Logger
+
+<PageTitle>First-time setup | Windgrass BPA</PageTitle>
+<div class="wizard-backdrop">
+<section class="wizard-dialog" role="dialog" aria-modal="true" aria-labelledby="wizard-title" @onkeydown="HandleKeyAsync">
+<div class="panel-heading"><div><p class="eyebrow">SETUP</p><h1 id="wizard-title">First-time setup</h1>
+    <p class="lead">Step @(step + 1) of 5. Changes are saved when you continue.</p></div>
+    <button type="button" class="theme-toggle" aria-label="Close setup" @onclick="CloseAsync" disabled="@busy">Close</button></div>
+@switch (step)
+{
+    case 0:
+        <section class="dashboard-panel">
+            <h2>Scan schedule</h2>
+            <p class="table-caption">Choose how often discovery runs, or leave it on manual only.</p>
+            <ScheduleEditor @ref="schedule" Flat="true" WizardMode="true" OffLabel="Manual only" />
+        </section>
+        break;
+    case 1:
+        <p class="table-caption">AI is optional. A local profile without an API key is tested and selected for automatic insights when you continue. Remote or keyed profiles can be configured later in Settings, but cannot be used for automatic insights.</p>
+        <AssistantSettings @ref="assistant" WizardMode="true" />
+        break;
+    case 2:
+        <p class="table-caption">Choose OUs and, if the discovery service uses a domain account, enable extended checks.</p>
+        <ScanScopeSettings @ref="scope" WizardMode="true" />
+        break;
+    case 3:
+        <p class="table-caption">Choose the frameworks to assess after a scan. Additional controls can be imported later.</p>
+        <Frameworks @ref="frameworks" WizardMode="true" />
+        break;
+    case 4:
+        <p class="table-caption">Configure SMTP for email alerts and reports, or leave it for later.</p>
+        <Webhooks @ref="smtp" WizardMode="true" />
+        break;
+}
+@if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+<div class="actions">
+    @if (step > 0) { <button type="button" class="btn" @onclick="() => step--" disabled="@busy">Back</button> }
+    @if (step < 4) { <button type="button" class="btn btn-primary" @onclick="NextAsync" disabled="@busy">Next</button> }
+    else { <button type="button" class="btn btn-primary" @onclick="FinishAsync" disabled="@busy">Finish setup</button> }
+    <button type="button" class="btn" @onclick="CloseAsync" disabled="@busy">Cancel</button>
+</div>
+</section>
+</div>
+
+@code {
+    [Parameter] public bool Embedded { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    private ScheduleEditor? schedule;
+    private AssistantSettings? assistant;
+    private ScanScopeSettings? scope;
+    private Frameworks? frameworks;
+    private Webhooks? smtp;
+    private int step;
+    private bool busy;
+    private string? error;
+
+    private Task<bool> SaveStepAsync() => step switch
+    {
+        0 when schedule is not null => schedule.SaveForWizardAsync(),
+        1 when assistant is not null => assistant.SaveForWizardAsync(),
+        2 when scope is not null => scope.SaveForWizardAsync(),
+        3 when frameworks is not null => frameworks.SaveForWizardAsync(),
+        4 when smtp is not null => smtp.SaveForWizardAsync(),
+        _ => Task.FromResult(false)
+    };
+
+    private async Task NextAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            error = null;
+            if (await SaveStepAsync()) step++;
+            else error = "Settings could not be saved. Check the message above and try again.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task CloseAsync()
+    {
+        if (Embedded) await OnClose.InvokeAsync();
+        else Navigation.NavigateTo("/");
+    }
+    private Task HandleKeyAsync(KeyboardEventArgs args) => args.Key == "Escape" && !busy ? CloseAsync() : Task.CompletedTask;
+
+    private async Task FinishAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            error = null;
+            if (!await SaveStepAsync()) { error = "Settings could not be saved. Check the message above and try again."; return; }
+            await Wizard.CompleteAsync();
+            await CloseAsync();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or Microsoft.EntityFrameworkCore.DbUpdateException)
+        {
+            Logger.LogError(ex, "Could not complete first-time setup.");
+            error = "Setup could not be completed. Check the database and try again.";
+        }
+        finally { busy = false; }
+    }
+}

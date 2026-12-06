@@ -1,0 +1,69 @@
+@page "/nmap-scans"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@using WindgrassBPA.Core.Entities
+@inject NmapScanService Scans
+@inject ILogger<NmapScans> Logger
+
+<PageTitle>Nmap scans | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">INTELLIGENCE</p><h1>Nmap scans</h1></div></section>
+<section class="dashboard-panel">
+    <p class="table-caption">These scans use the <a href="https://nmap.org/">Nmap Security Scanner</a>. Npcap is not required for TCP connect scans; Nmap may still report that it is unavailable.</p>
+    <p class="table-caption">Scan an enabled Windows Server found in this domain. This runs a TCP connect scan of selected common ports, service detection, SMB and TLS configuration scripts, and a targeted MS17-010 SMB vulnerability check. Results are not a complete vulnerability assessment; no external CVE lookup or broad vulnerability scripts are used. Scans can trigger security alerts.</p>
+    @if (message is not null) { <p class="@(failed ? "inline-error" : "success-message")" role="status">@message</p> }
+    @if (servers.Count == 0) { <p class="empty-state">No eligible servers found. Run discovery first.</p> }
+    else
+    {
+        <div class="actions">
+            <label>Server <select class="form-control" @bind="selected">
+                <option value="">Select a server</option>
+                @foreach (var server in servers) { <option value="@server.ObjectGuid">@server.DnsHostName (@server.OperatingSystem)</option> }
+            </select></label>
+            <button type="button" class="btn btn-primary" @onclick="QueueAsync" disabled="@busy">Queue scan</button>
+        </div>
+    }
+    <button type="button" class="theme-toggle" @onclick="LoadAsync" disabled="@busy">Refresh</button>
+    <h2>Recent scans</h2>
+    @if (recent.Count == 0) { <p class="empty-state">No Nmap scans yet.</p> }
+    @foreach (var scan in recent)
+    {
+        <details>
+            <summary><strong>@scan.HostName</strong> · @scan.Status · @scan.QueuedAtUtc.ToLocalTime().ToString("g")</summary>
+            @if (scan.Error is not null) { <p class="inline-error">@scan.Error</p> }
+            @if (scan.Result is not null) { <pre class="diagnostic-output">@scan.Result</pre> }
+        </details>
+    }
+</section>
+
+@code {
+    private List<ComputerAccount> servers = [];
+    private List<NmapScan> recent = [];
+    private string selected = "";
+    private string? message;
+    private bool busy, failed;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        try { servers = await Scans.ServersAsync(); recent = await Scans.RecentAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load Nmap scans."); message = "Nmap scans are unavailable. Check the domain and database."; failed = true; }
+    }
+
+    private async Task QueueAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            if (!Guid.TryParse(selected, out var id)) throw new ArgumentException("Select a server.");
+            await Scans.QueueAsync(id);
+            message = "Scan queued on the discovery service."; failed = false;
+            await LoadAsync();
+        }
+        catch (ArgumentException ex) { message = ex.Message; failed = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or Microsoft.EntityFrameworkCore.DbUpdateException)
+        { Logger.LogWarning(ex, "Could not queue Nmap scan."); message = ex is InvalidOperationException ? ex.Message : "Could not queue the scan. Check the database."; failed = true; }
+        finally { busy = false; }
+    }
+}

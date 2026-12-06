@@ -1,0 +1,253 @@
+@page "/assistant/settings"
+@page "/settings"
+@page "/setup"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@inject AiAssistantProfileService Profiles
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<AssistantSettings> Logger
+@inject AiAssistantClient Client
+@inject AiConnectionMonitor Monitor
+@implements IDisposable
+
+@if (!WizardMode)
+{
+    <PageTitle>AI Assistant Settings | Windgrass BPA</PageTitle>
+    <section class="dashboard-header"><div><p class="eyebrow">SETTINGS</p><h1>Settings</h1></div></section>
+    <SettingsTabs />
+}
+@if (!DatabaseStatus.ConnectionStringConfigured)
+{
+    <section class="dashboard-panel"><p class="empty-state">SQL Server is required to store AI profiles.</p></section>
+}
+else
+{
+    <section class="dashboard-panel">
+        <details open>
+            <summary>@(editingId is null ? "Add assistant" : "Edit assistant")</summary>
+            <form @onsubmit="SaveAsync" @onsubmit:preventDefault>
+                <div class="form-grid">
+                    <label>Template
+                        <select class="form-control" value="" @onchange="ApplyTemplate">
+                            <option value="">Choose…</option>
+                            <optgroup label="Local LLM"><option value="ollama-local">Ollama</option></optgroup>
+                            <optgroup label="Remote AI"><option value="openai">OpenAI / ChatGPT</option><option value="anthropic">Anthropic Claude</option></optgroup>
+                        </select></label>
+                    <label>Name <input class="form-control" @bind="name" maxlength="200" required /></label>
+                    <label>Location <select class="form-control" @bind="location"><option>Local</option><option>Remote</option></select></label>
+                    <label>API format <select class="form-control" @bind="provider"><option>Ollama</option><option>OpenAI</option><option>Anthropic</option></select></label>
+                    <label>Base address <input class="form-control" @bind="address" maxlength="2048" required /></label>
+                    <label>Model <input class="form-control" @bind="model" maxlength="128" required /></label>
+                    <label>API key @(editingId is not null ? "(blank keeps saved)" : "(optional)")
+                        <input type="password" class="form-control" @bind="apiKey" maxlength="4096" autocomplete="new-password" /></label>
+                </div>
+                <div class="actions">
+                    @if (editingId is not null && hasKey) { <label><input type="checkbox" @bind="clearApiKey" /> Remove saved key</label> }
+                    @if (!WizardMode) { <button type="submit" class="btn btn-primary" disabled="@busy">Save</button> }
+                    @if (editingId is not null) { <button type="button" class="theme-toggle" @onclick="Reset" disabled="@busy">Cancel</button> }
+                    <span class="table-caption">Local: private LAN IPs may use HTTP; hostnames need HTTPS. Remote: HTTPS only. No credentials in addresses.</span>
+                </div>
+            </form>
+        </details>
+        @if (message is not null) { <p class="inline-error" role="alert">@message</p> }
+    </section>
+    <section class="dashboard-panel">
+        <div class="panel-heading"><h2>Automatic insights</h2>
+            <div class="actions">
+                <span class="table-caption">@(activeProfileId is null ? "Disabled" : $"Using {profiles.FirstOrDefault(p => p.Id == activeProfileId)?.Name ?? "unavailable profile"}")</span>
+                @if (activeProfileId is not null)
+                {
+                    <button type="button" class="theme-toggle" @onclick="() => SetActiveAsync(activeProfileId)" disabled="@busy">Regenerate</button>
+                    <button type="button" class="theme-toggle" @onclick="() => SetActiveAsync(null)" disabled="@busy">Disable</button>
+                }
+            </div></div>
+    </section>
+    @foreach (var group in new[] { "Local", "Remote" })
+    {
+        <section class="dashboard-panel"><h2>@(group == "Local" ? "Local LLM" : "Remote AI")</h2>
+            @if (profiles.Any(p => p.Location == group))
+            {
+                <div class="table-scroll"><table class="data-table"><thead><tr><th>Name</th><th>Provider</th><th>Destination</th><th>Model</th><th>Key</th><th>Connection</th><th></th></tr></thead><tbody>
+                    @foreach (var item in profiles.Where(p => p.Location == group))
+                    {
+                        var known = Monitor.Get(item.Id);
+                        <tr @key="item.Id"><td>@item.Name</td><td>@item.Provider</td><td>@item.BaseAddress</td><td>@item.Model</td><td>@(item.HasApiKey ? "Saved" : "None")</td>
+                            <td>@if (testingId == item.Id) { <span class="table-caption">Testing…</span> }
+                                else if (known is null) { <span class="table-caption">Not tested</span> }
+                                else { <span class="status-line @(known.Connected ? "ok" : "bad")" title="@known.Error">@(known.Connected ? "Connected" : "Failed")</span>
+                                    <span class="table-caption">@known.CheckedAt.ToLocalTime().ToString("g")</span>
+                                    @if (!known.Connected && known.Error is not null) { <small class="table-secondary">@known.Error</small> } }</td>
+                            <td>
+                                <button type="button" class="theme-toggle" @onclick="() => TestAsync(item)" disabled="@busy">Test</button>
+                                @if (item.Location == "Local" && !item.HasApiKey && item.Id != activeProfileId)
+                                { <button type="button" class="theme-toggle" @onclick="() => SetActiveAsync(item.Id)" disabled="@busy">Use</button> }
+                                <button type="button" class="theme-toggle" @onclick="() => Edit(item)" disabled="@busy">Edit</button>
+                                <button type="button" class="theme-toggle" @onclick="() => DeleteAsync(item.Id)" disabled="@busy">Remove</button></td></tr>
+                    }
+                </tbody></table></div>
+            }
+            else { <p class="table-caption">No saved @group.ToLowerInvariant() assistants.</p> }
+        </section>
+    }
+}
+@code {
+    [Parameter] public bool WizardMode { get; set; }
+    private List<AiProfileInfo> profiles = [];
+    private Guid? editingId;
+    private Guid? activeProfileId;
+    private string name = "", location = "Local", provider = "Ollama", address = "http://127.0.0.1:11434/", model = "qwen3:14b", apiKey = "";
+    private bool hasKey, clearApiKey, busy;
+    private string? message;
+    private Guid? testingId;
+    private string? wizardInitial;
+    private Guid? wizardPendingProfileId;
+
+    protected override async Task OnInitializedAsync() { Monitor.Changed += OnMonitorChanged; await LoadAsync(); if (message is null) wizardInitial = FormState(); }
+    private void OnMonitorChanged() => _ = InvokeAsync(StateHasChanged);
+    public void Dispose() => Monitor.Changed -= OnMonitorChanged;
+
+    private async Task LoadAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try { profiles = await Profiles.GetAsync(); activeProfileId = await Profiles.GetInsightProfileIdAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load AI profiles.");
+            message = "AI profiles are unavailable. Check SQL Server and schema provisioning.";
+        }
+    }
+
+    private void ApplyTemplate(ChangeEventArgs args)
+    {
+        (location, provider, address, model) = args.Value?.ToString() switch
+        {
+            "ollama-local" => ("Local", "Ollama", "http://127.0.0.1:11434/", "qwen3:14b"),
+            "lmstudio" => ("Local", "OpenAI", "http://127.0.0.1:1234/v1/", ""),
+            "openai" => ("Remote", "OpenAI", "https://api.openai.com/v1/", "gpt-4.1-mini"),
+            "anthropic" => ("Remote", "Anthropic", "https://api.anthropic.com/v1/", "claude-sonnet-4-5"),
+            "compatible" => ("Remote", "OpenAI", "https://", ""),
+            "ollama-remote" => ("Remote", "Ollama", "https://", ""),
+            _ => (location, provider, address, model)
+        };
+    }
+
+    private void Edit(AiProfileInfo item)
+    {
+        editingId = item.Id; name = item.Name; location = item.Location; provider = item.Provider;
+        address = item.BaseAddress; model = item.Model; hasKey = item.HasApiKey;
+        apiKey = ""; clearApiKey = false; message = null;
+    }
+
+    private void Reset()
+    {
+        editingId = null; name = ""; location = "Local"; provider = "Ollama";
+        address = "http://127.0.0.1:11434/"; model = "qwen3:14b"; apiKey = ""; hasKey = clearApiKey = false;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            var savedId = await Profiles.SaveAsync(editingId, name, location, provider, address, model, apiKey, clearApiKey);
+            if (WizardMode) wizardPendingProfileId = savedId;
+            Reset(); message = null; await LoadAsync();
+        }
+        catch (ArgumentException ex) { message = ex.Message; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException
+            or System.Security.Cryptography.CryptographicException or PlatformNotSupportedException)
+        {
+            Logger.LogError("Could not save an AI profile ({ErrorType}).", ex.GetType().Name);
+            message = "The AI profile could not be saved. Check SQL Server and Windows key protection.";
+        }
+        finally { busy = false; }
+    }
+
+    private string FormState() => System.Text.Json.JsonSerializer.Serialize(new { editingId, name, location, provider, address, model, apiKey, clearApiKey });
+    public async Task<bool> SaveForWizardAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured || wizardInitial is null) return false;
+        if (FormState() != wizardInitial)
+        {
+            if (location != "Local" || !string.IsNullOrWhiteSpace(apiKey) || (hasKey && !clearApiKey))
+            {
+                message = "Automatic insights require a local profile without an API key. Configure other profiles later in Settings.";
+                return false;
+            }
+            await SaveAsync();
+            if (message is not null || busy) return false;
+            wizardInitial = FormState();
+        }
+        if (wizardPendingProfileId is not { } id) { message = null; return true; }
+        var profile = profiles.SingleOrDefault(p => p.Id == id);
+        if (profile is null) { message = "The saved AI profile could not be loaded."; return false; }
+        busy = true;
+        testingId = id;
+        message = null;
+        try
+        {
+            var result = await Monitor.CheckLocalAsync(profile);
+            if (!result.Connected)
+            {
+                message = $"AI connection test failed: {result.Error}. Check the address and model, then try again.";
+                return false;
+            }
+            await Profiles.SetInsightProfileAsync(id);
+            await LoadAsync();
+            if (message is not null) return false;
+            wizardPendingProfileId = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or ArgumentException)
+        {
+            Logger.LogError(ex, "Could not enable the wizard AI profile.");
+            message = "The AI profile could not be enabled for automatic insights.";
+            return false;
+        }
+        finally { busy = false; testingId = null; }
+    }
+
+    private async Task DeleteAsync(Guid id)
+    {
+        if (busy) return;
+        busy = true;
+        try { await Profiles.DeleteAsync(id); if (editingId == id) Reset(); message = null; await LoadAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not remove AI profile {ProfileId}.", id);
+            message = "The AI profile could not be removed.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task TestAsync(AiProfileInfo item)
+    {
+        if (busy) return;
+        busy = true; testingId = item.Id; message = null;
+        try
+        {
+            if (item.Location == "Local") await Monitor.CheckLocalAsync(item);
+            else
+            {
+                try { await Client.AskAsync(item, "Reply OK.", remoteConfirmed: true); Monitor.Record(item.Id, true, null); }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException
+                    or ArgumentException or System.Text.Json.JsonException or System.Security.Cryptography.CryptographicException)
+                { Logger.LogWarning("AI connection test failed for {ProfileId} ({ErrorType}).", item.Id, ex.GetType().Name); Monitor.Record(item.Id, false, ex.Message); }
+            }
+        }
+        finally { busy = false; testingId = null; }
+    }
+    private async Task SetActiveAsync(Guid? id)
+    {
+        if (busy) return;
+        busy = true;
+        try { await Profiles.SetInsightProfileAsync(id); message = null; await LoadAsync(); }
+        catch (ArgumentException ex) { message = ex.Message; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not change the automatic insight profile.");
+            message = "The automatic insight profile could not be changed.";
+        }
+        finally { busy = false; }
+    }
+}

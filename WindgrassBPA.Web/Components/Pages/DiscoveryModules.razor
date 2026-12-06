@@ -1,0 +1,167 @@
+﻿@using WindgrassBPA.Discovery.PowerShell
+@using System.Text.Json
+@inject DomainConfiguration DomainConfiguration
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DirectoryInventoryService Inventory
+@inject DiscoveryReadiness Readiness
+@inject ILogger<DiscoveryModules> Logger
+
+<PageTitle>@title | Windgrass BPA</PageTitle>
+
+<section class="dashboard-header">
+    <div>
+        <p class="eyebrow">READ-ONLY DISCOVERY</p>
+        <h1>@title</h1>
+    </div>
+</section>
+
+<section class="dashboard-panel">
+<SectionTabs Section="@insightSection">
+    @if (error is not null)
+    {
+        <p class="inline-error" role="alert">@error</p>
+    }
+    else if (!DatabaseStatus.ConnectionStringConfigured)
+    {
+        <p class="empty-state">Configure SQL Server to view discovery data.</p>
+    }
+    else if (domain is null)
+    {
+        <p class="empty-state">This computer's Active Directory domain is unavailable.</p>
+    }
+    else if (snapshot is null)
+    {
+        <p class="empty-state">No @title data has been collected for @domain. Queue a read-only scan from <a href="/scans">Scan History</a>.</p>
+    }
+    else
+    {
+        @if (snapshot.Error is not null)
+        {
+            <p class="capability-notice" role="alert">Latest collection failed: @snapshot.Error
+                @if (snapshot.LastSuccessAtUtc is not null)
+                {
+                    <span>Showing the previous successful snapshot.</span>
+                }
+            </p>
+        }
+        @if (snapshot.LastSuccessAtUtc is not null)
+        {
+            <p class="table-caption">Domain: @domain · Last collected @snapshot.LastSuccessAtUtc.Value.ToLocalTime().ToString("g") · @snapshot.Items.Count records</p>
+            @if (snapshot.Items.Count == 0)
+            {
+                <p class="empty-state">The last successful collection returned no records.</p>
+            }
+            else
+            {
+                <div class="filter-bar">
+                    <input class="form-control" @bind="filter" @bind:event="oninput" @bind:after="ResetPage" placeholder="Filter…" aria-label="Filter records" />
+                    <span class="table-caption">@FilteredItems.Count matching records</span>
+                </div>
+                <div class="table-scroll">
+                    <table class="data-table">
+                        <thead><tr><th>Name</th><th>Type</th><th>Detail</th><th>@(Module == PowerShellDiscoveryCommand.DomainControllers ? "Site" : "Related")</th>@if (Module == PowerShellDiscoveryCommand.DomainControllers) { <th>Network ports</th> }</tr></thead>
+                        <tbody>
+                            @foreach (var item in FilteredItems.Skip(pageIndex * PageSize).Take(PageSize))
+                            {
+                                <tr><td>@item.Name</td><td>@item.Type</td>
+                                    <td>@if (Module == PowerShellDiscoveryCommand.Replication && !string.IsNullOrWhiteSpace(item.Detail))
+                                        { <div class="replication-output">@ReplicationText(item.Detail)</div> }
+                                        else if (Module == PowerShellDiscoveryCommand.DomainControllers) { <span style="white-space: pre-line">@(item.Detail ?? "—")</span> }
+                                        else { <span class="discovery-detail">@(item.Detail ?? "—")</span> }</td>
+                                    <td>@(item.Related ?? "—")</td>
+                                    @if (Module == PowerShellDiscoveryCommand.DomainControllers) { <td>@ControllerPorts(item.Name)</td> }</tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <Pager Page="pageIndex" Total="FilteredItems.Count" PageChanged="p => pageIndex = p" />
+            }
+        }
+    }
+    @if (Readiness.GetUnavailableReason() is { } reason)
+    {
+        <p class="capability-notice" role="status">@reason Previously collected data remains available.</p>
+    }
+</SectionTabs>
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public PowerShellDiscoveryCommand Module { get; set; }
+
+    private string title = "";
+    private string description = "";
+    private string insightSection = "";
+    private string? domain;
+    private string? error;
+    private ModuleInventory? snapshot;
+    private ModuleInventory? complianceSnapshot;
+    private string filter = "";
+    private int pageIndex;
+    private const int PageSize = 20;
+    private List<WindgrassBPA.Core.Entities.DiscoveryItem> FilteredItems =>
+        snapshot?.Items.Where(item => string.IsNullOrWhiteSpace(filter) ||
+            item.Name.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+            item.Type.Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+            (item.Detail?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false) ||
+            (item.Related?.Contains(filter, StringComparison.OrdinalIgnoreCase) ?? false)).ToList() ?? [];
+    private void ResetPage() => pageIndex = 0;
+    private static string ReplicationText(string text) => string.Join("\n",
+        text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0));
+    private string ControllerPorts(string host)
+    {
+        var evidence = complianceSnapshot?.Items.Where(i => string.Equals(i.Type, host, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (evidence is null || evidence.Count == 0) return "Not collected";
+        var engine = evidence.FirstOrDefault(i => i.Name == "scanner:engine")?.Detail ?? "unknown scanner";
+        var ports = evidence.Where(i => i.Name.StartsWith("port:", StringComparison.OrdinalIgnoreCase) && i.Detail == "open")
+            .Select(i => i.Name["port:".Length..]).ToList();
+        var unknown = evidence.Count(i => i.Name.StartsWith("port:", StringComparison.OrdinalIgnoreCase) && i.Detail == "<error>");
+        var summary = ports.Count == 0 ? "No open ports reported" : $"Open TCP: {string.Join(", ", ports)}";
+        return $"{summary} ({engine}{(unknown > 0 ? $"; {unknown} unknown" : "")})";
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var module = Module;
+        insightSection = module.ToString();
+        (title, description) = module switch
+        {
+            PowerShellDiscoveryCommand.SitesAndSubnets => ("Sites & Subnets", "Active Directory replication sites, subnets and site assignments."),
+            PowerShellDiscoveryCommand.DomainControllers => ("Domain Controllers", "Domain controllers, their IPv4 addresses and site assignments."),
+            PowerShellDiscoveryCommand.Relationships => ("Nested Groups", "Direct group memberships, including nested groups."),
+            PowerShellDiscoveryCommand.Replication => ("Replication", "Read-only replication diagnostics by domain controller."),
+            PowerShellDiscoveryCommand.ServicePrincipalNames => ("SPNs", "Discovered service principal names and their owners."),
+            PowerShellDiscoveryCommand.DomainControllerDiagnostics => ("DC Diagnostics", "Extended checks: dcdiag results, replication links and FSMO roles. Requires a domain service account."),
+            PowerShellDiscoveryCommand.DomainControllerEventLogs => ("DC Event Logs", "Extended checks: summarised errors and audit events from domain controller logs over the last 7 days."),
+            PowerShellDiscoveryCommand.DnsServerSettings => ("DNS Server", "Extended checks: DNS server settings and zone configuration on each domain controller."),
+            PowerShellDiscoveryCommand.GroupPolicyAnalysis => ("GPO Analysis", "Extended checks: risky GPO values, password preferences, unlinked policies, and duplicate or conflicting settings."),
+            _ => throw new InvalidOperationException("Unsupported discovery page.")
+        };
+        error = null;
+        domain = null;
+        snapshot = null;
+        complianceSnapshot = null;
+        filter = "";
+        pageIndex = 0;
+        if (!DatabaseStatus.ConnectionStringConfigured)
+        {
+            return;
+        }
+
+        try
+        {
+            domain = await DomainConfiguration.GetAsync();
+            if (domain is not null)
+            {
+                snapshot = await Inventory.GetModuleAsync(domain.Trim().TrimEnd('.').ToLowerInvariant(), module);
+                if (module == PowerShellDiscoveryCommand.DomainControllers)
+                    complianceSnapshot = await Inventory.GetModuleAsync(domain.Trim().TrimEnd('.').ToLowerInvariant(), PowerShellDiscoveryCommand.Compliance);
+            }
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or JsonException)
+        {
+            Logger.LogError(ex, "Could not load {Module} discovery data.", module);
+            error = "Discovery data is unavailable. Check SQL Server connectivity and schema provisioning.";
+        }
+    }
+}

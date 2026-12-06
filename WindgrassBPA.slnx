@@ -1,0 +1,10 @@
+<Solution>
+  <Project Path="WindgrassBPA.AI/WindgrassBPA.AI.csproj" />
+  <Project Path="WindgrassBPA.Core/WindgrassBPA.Core.csproj" />
+  <Project Path="WindgrassBPA.Discovery/WindgrassBPA.Discovery.csproj" />
+  <Project Path="WindgrassBPA.Infrastructure/WindgrassBPA.Infrastructure.csproj" />
+  <Project Path="WindgrassBPA.Installer/WindgrassBPA.Installer.csproj" />
+  <Project Path="WindgrassBPA.Monitor/WindgrassBPA.Monitor.csproj" />
+  <Project Path="WindgrassBPA.Web/WindgrassBPA.Web.csproj" />
+  <Project Path="WindgrassBPA.Worker/WindgrassBPA.Worker.csproj" />
+</Solution>

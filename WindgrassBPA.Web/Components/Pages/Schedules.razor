@@ -1,0 +1,25 @@
+@page "/settings/schedules"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@inject DatabaseConfigurationStatus DatabaseStatus
+
+<PageTitle>Schedules | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">SETTINGS</p><h1>Settings</h1></div></section>
+<SettingsTabs />
+@if (!DatabaseStatus.ConnectionStringConfigured)
+{
+    <p class="empty-state">SQL Server is required to store schedules.</p>
+}
+else
+{
+    <section class="dashboard-panel">
+        <h2>Data collection</h2>
+        <p class="table-caption">How often read-only discovery runs. Off means manual scans only.</p>
+        <ScheduleEditor Flat="true" OffLabel="Manual only" />
+    </section>
+    <section class="dashboard-panel">
+        <h2>AI analysis</h2>
+        <p class="table-caption">Off runs AI analysis right after each data collection, so both run together. Otherwise AI runs on its own schedule.</p>
+        <ScheduleEditor Flat="true" Ai="true" OffLabel="After each data collection" />
+    </section>
+    <AutomatedQuestions />
+}

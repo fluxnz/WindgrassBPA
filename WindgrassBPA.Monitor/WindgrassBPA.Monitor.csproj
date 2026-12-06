@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>WindgrassBPA-Monitor</AssemblyName>
+    <ApplicationIcon>..\WindgrassBPA.Installer\Assets\WindgrassBPA.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.15" />
+    <InternalsVisibleTo Include="WindgrassBPA.Monitor.Tests" />
+  </ItemGroup>
+</Project>

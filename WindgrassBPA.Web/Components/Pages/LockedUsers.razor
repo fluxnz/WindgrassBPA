@@ -1,0 +1,52 @@
+@page "/users-locked"
+@using WindgrassBPA.Discovery.PowerShell
+@inject DomainConfiguration DomainConfiguration
+@inject DirectoryInventoryService Inventory
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<LockedUsers> Logger
+
+<PageTitle>Users - Locked | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">DIRECTORY</p><h1>Users - Locked</h1>
+    <p class="lead">Locked users are refreshed approximately every minute from the PDC emulator. Its Security log is searched for the last 48 hours, up to five searches per locked account. A related failed-logon address is a possible source, not a confirmed cause. Security log access and auditing are required.</p></div></section>
+<section class="dashboard-panel">
+    <button type="button" class="theme-toggle" @onclick="LoadAsync">Refresh display</button>
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    else if (snapshot?.LastSuccessAtUtc is null)
+    {
+        <p class="empty-state">No successful locked-user refresh yet. Run discovery first and check the discovery service.</p>
+        @if (snapshot?.Error is not null) { <p class="inline-error" role="alert">Latest refresh failed: @snapshot.Error</p> }
+    }
+    else
+    {
+        <p class="table-caption">Last checked @snapshot.LastSuccessAtUtc.Value.ToLocalTime().ToString("g"). Results reflect that check, not a live query.</p>
+        @if (snapshot.Error is not null) { <p class="inline-error" role="alert">Latest refresh failed: @snapshot.Error. Showing the previous result.</p> }
+        @if (snapshot.Items.Count == 0) { <p class="empty-state">No locked users were found at the last successful check.</p> }
+        else
+        {
+            <div class="table-scroll"><table class="data-table"><thead><tr><th>Account</th><th>Name</th><th>Network source / search status</th><th>Distinguished name</th></tr></thead><tbody>
+                @foreach (var user in snapshot.Items) { <tr><td>@user.Name</td><td>@user.Detail</td><td>@user.LockoutSource <small>@user.LockoutSourceStatus</small></td><td>@user.Related</td></tr> }
+            </tbody></table></div>
+        }
+    }
+</section>
+
+@code {
+    private ModuleInventory? snapshot;
+    private string? error;
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+    private async Task LoadAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) { error = "SQL Server is not configured."; return; }
+        try
+        {
+            var domain = await DomainConfiguration.GetAsync() ?? throw new InvalidOperationException("The current domain is unavailable.");
+            snapshot = await Inventory.GetModuleAsync(domain, PowerShellDiscoveryCommand.LockedUsers);
+            error = null;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            Logger.LogError(ex, "Could not load locked users.");
+            error = "Locked-user inventory is unavailable. Check the discovery service and database.";
+        }
+    }
+}

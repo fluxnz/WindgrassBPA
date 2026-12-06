@@ -1,0 +1,97 @@
+@inject AiInsightService Insights
+@inject ILogger<DiscoveryInsight> Logger
+@inject Microsoft.AspNetCore.Authorization.IAuthorizationService Authorization
+@using Microsoft.AspNetCore.Authorization
+
+@if (Embedded) { @Body }
+else
+{
+    <section class="dashboard-panel" aria-label="AI discovery insight">
+        <h2>Insights</h2>
+        @Body
+    </section>
+}
+
+@code {
+    private RenderFragment Body => @<text>
+    @if (!authorized) { <p class="empty-state">Only setup administrators can view AI insights that may contain event-log data.</p> }
+    else if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    else if (view is null) { <p class="empty-state">Loading insight…</p> }
+    else
+    {
+        <div class="panel-heading">
+            <p class="tab-note">@view.Status@(view.Insight is { } generated ? $" Generated {generated.GeneratedAtUtc.ToLocalTime():g}." : "")</p>
+            <div class="actions">
+                <button type="button" class="theme-toggle" @onclick="RefreshAsync" disabled="@busy">Refresh</button>
+                <button type="button" class="theme-toggle" @onclick="ReassessAsync" disabled="@busy"
+                        title="Reassess this section; Findings and the Dashboard update afterwards.">Reassess</button>
+            </div>
+        </div>
+        @if (message is not null) { <p class="status-line ok" role="status">@message</p> }
+        @if (view.Insight is { } insight)
+        {
+            @if (insight.Error is not null) { <p class="inline-error" role="alert">@insight.Error</p> }
+            @if (insight.Text is not null) { <AiOutput Text="@DisplayText(insight.Text)" /> }
+        }
+    }
+    </text>;
+
+    [Parameter, EditorRequired] public string Section { get; set; } = "";
+    [Parameter] public bool Embedded { get; set; }
+    private string? message;
+    private bool busy;
+
+    private async Task RefreshAsync() { message = null; await LoadAsync(); }
+
+    private async Task ReassessAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            await Insights.RequestReassessmentAsync(Section);
+            message = "Reassessment queued. Findings and the Dashboard update afterwards; use Refresh to check progress.";
+            await LoadAsync();
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or ArgumentException)
+        {
+            Logger.LogError(ex, "Could not queue a reassessment for {Section}.", Section);
+            error = "The reassessment could not be queued.";
+        }
+        finally { busy = false; }
+    }
+
+    private async Task LoadAsync()
+    {
+        try { view = await Insights.GetAsync(Section); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load AI insight for {Section}.", Section);
+            error = "AI insight is unavailable. Check SQL Server and schema provisioning.";
+        }
+    }
+    [CascadingParameter] private Task<Microsoft.AspNetCore.Components.Authorization.AuthenticationState>? AuthenticationState { get; set; }
+    private AiInsightView? view;
+    private string? error;
+    private bool authorized;
+
+    private string DisplayText(string text)
+    {
+        if (Section is "Findings" or "Dashboard")
+            text = System.Text.RegularExpressions.Regex.Replace(text,
+                @"(?im)^#{1,6}[ \t]*(?:\*\*)?Note(?:\*\*)?[ \t]*\r?\n[ \t]*Findings are based on observed data; hypotheses[^\r\n]*(?:\r?\n|$)", "");
+        return Section == "Findings"
+            ? System.Text.RegularExpressions.Regex.Replace(text,
+                @"(?im)^(#{1,6}\s*)(\*\*)?Recommendations(\*\*)?(\s*)$", "$1$2Open Findings$3$4")
+            : text;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        view = null;
+        error = null;
+        authorized = AuthenticationState is not null &&
+            (await Authorization.AuthorizeAsync((await AuthenticationState).User, "ConfigureWindgrassBPA")).Succeeded;
+        if (authorized) await LoadAsync();
+    }
+}

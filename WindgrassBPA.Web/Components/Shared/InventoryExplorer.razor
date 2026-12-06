@@ -1,0 +1,165 @@
+@inject InventoryExplorerService Explorer
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<InventoryExplorer> Logger
+
+@if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+<div class="filter-bar">
+    <input class="form-control" @bind="search" maxlength="200" placeholder="Search…" aria-label="Search" />
+    @if (Kind != "Groups")
+    {
+        <select class="form-control narrow" @bind="status" aria-label="Status"><option>All</option><option>Enabled</option><option>Disabled</option></select>
+        <input class="form-control narrow" type="date" @bind="before" title="Last logon before (UTC; includes unknown)" aria-label="Last logon before" />
+    }
+    @if (Kind == "Users")
+    {
+        <input class="form-control narrow" @bind="country" maxlength="100" placeholder="Country" aria-label="Country" />
+        <input class="form-control narrow" @bind="office" maxlength="200" placeholder="Office" aria-label="Office" />
+    }
+    <select class="form-control narrow" @bind="dimension" @bind:after="ApplyFiltersAsync" aria-label="Summarize by">
+        <option value="Container">By OU</option>
+        @if (Kind == "Users") { <option>Country</option><option>Office</option> }
+    </select>
+    <button class="theme-toggle" type="button" @onclick="ApplyFiltersAsync">Apply</button>
+</div>
+@if (buckets is not null)
+{
+    @if (buckets.Total == 0) { <p class="empty-state">No matching records. Run discovery or adjust filters.</p> }
+    else
+    {
+        
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>OU / category</th><th>Total</th>
+            @if (Kind != "Groups") { <th>Enabled</th><th>Disabled</th> }<th></th></tr></thead><tbody>
+        @foreach (var bucket in buckets.Items)
+        {
+            <tr><td>@(bucket.Name ?? "Not collected; rescan")</td><td>@bucket.Count</td>
+                @if (Kind != "Groups") { <td>@bucket.Enabled</td><td>@bucket.Disabled</td> }
+                <td><button type="button" class="theme-toggle" @onclick="() => OpenBucketAsync(bucket)" aria-expanded="@(selectedBucket == bucket)">@(selectedBucket == bucket ? "Refresh details" : "Show details")</button></td></tr>
+        }
+        </tbody></table></div>
+        <Pager Page="bucketPage" Total="buckets.Total" PageChanged="GoBucketsAsync" />
+    }
+}
+@if (selectedBucket is not null && rows is not null)
+{
+    <section class="dashboard-panel"><div class="panel-heading"><h2>@(selectedBucket.Name ?? "Not collected; rescan")</h2>
+        <button type="button" class="theme-toggle" @onclick="CloseBucket">Close</button></div>
+        <p class="table-caption">@rows.Total matching records</p>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Account</th><th>Name / detail</th>
+            @if (Kind != "Groups") { <th>Status</th><th>Last logon</th> }<th></th></tr></thead><tbody>
+        @foreach (var row in rows.Items)
+        {
+            <tr><td>@row.Account</td><td>@row.DisplayName</td>
+                @if (Kind != "Groups") { <td>@(row.Enabled == true ? "Enabled" : "Disabled")</td><td>@(row.LastLogon?.ToLocalTime().ToString("g") ?? "Unknown")</td> }
+                <td>@if (Kind is "Users" or "Groups") { <button type="button" class="theme-toggle" @onclick="() => LoadMembershipsAsync(row)">@(Kind == "Users" ? "Groups" : "Members")</button> }</td></tr>
+            @if (selectedRow == row && memberships is not null)
+            {
+                <tr><td colspan="@(Kind == "Groups" ? 3 : 5)">@MembershipDetails</td></tr>
+            }
+        }
+        </tbody></table></div>
+        <Pager Page="rowPage" Total="rows.Total" PageChanged="GoRowsAsync" />
+    </section>
+}
+@code {
+    private RenderFragment MembershipDetails => @<text>
+    @if (selectedRow is not null && memberships is not null)
+    {
+    <section class="dashboard-panel"><div class="panel-heading"><h2>@selectedRow?.Account — @(Kind == "Users" ? "direct groups" : "direct members")</h2>
+        <button type="button" class="theme-toggle" @onclick="CloseMemberships">Close</button></div>
+        @if (memberships.Total == 0) { <p class="empty-state">No direct memberships found in the last successful collection.</p> }
+        else
+        {
+            <p class="table-caption">@memberships.Total direct memberships</p>
+            <div class="table-scroll"><table class="data-table"><thead><tr><th>Name</th><th>Distinguished name</th><th></th></tr></thead><tbody>
+            @foreach (var member in memberships.Items)
+            {
+                <tr><td>@(Kind == "Users" ? member.Detail : member.Name)</td><td>@(Kind == "Users" ? member.Related : member.Name)</td>
+                    <td>@if (Kind == "Groups") { <button type="button" class="theme-toggle" @onclick="() => OpenUserAsync(member.Name)">View user</button> }</td></tr>
+            }
+            </tbody></table></div>
+            <Pager Page="memberPage" Total="memberships.Total" PageChanged="GoMembersAsync" />
+        }
+        @if (memberUserMessage is not null) { <p>@memberUserMessage</p> }
+        @if (memberUser is not null)
+        {
+            <button type="button" class="theme-toggle" @onclick="ShowMemberUserGroupsAsync">Show user's direct groups</button>
+            @if (memberUserGroups is not null)
+            {
+                <p>@memberUserGroups.Total direct groups</p>
+                <ul>@foreach (var group in memberUserGroups.Items) { <li>@group.Detail — @group.Related</li> }</ul>
+                <Pager Page="userGroupPage" Total="memberUserGroups.Total" PageChanged="GoUserGroupsAsync" />
+            }
+        }
+    </section>
+    }
+    </text>;
+
+    [Parameter, EditorRequired] public string Kind { get; set; } = "";
+    private string dimension = "Container", search = "", status = "All", country = "", office = "";
+    private DateTime? before;
+    private InventoryPage<InventoryBucket>? buckets;
+    private InventoryPage<InventoryRow>? rows;
+    private InventoryBucket? selectedBucket;
+    private InventoryRow? selectedRow;
+    private InventoryRow? memberUser;
+    private InventoryPage<WindgrassBPA.Core.Entities.DiscoveryItem>? memberships;
+    private InventoryPage<WindgrassBPA.Core.Entities.DiscoveryItem>? memberUserGroups;
+    private string? memberUserMessage, error;
+    private int bucketPage, rowPage, memberPage, userGroupPage;
+    private InventoryFilters Filters => new(search, status, country, office,
+        before is null ? null : new DateTimeOffset(DateTime.SpecifyKind(before.Value, DateTimeKind.Utc)));
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) { error = "SQL Server is not configured."; return; }
+        await ApplyFiltersAsync();
+    }
+    private async Task ApplyFiltersAsync() { bucketPage = 0; CloseBucket(); await LoadBucketsAsync(); }
+    private async Task LoadBucketsAsync()
+    {
+        try { buckets = await Explorer.BucketsAsync(Kind, dimension, Filters, bucketPage); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or ArgumentException)
+        { Logger.LogError(ex, "Could not load {Kind} summary.", Kind); buckets = null; error = "Inventory summary is unavailable. Check SQL Server and discovery."; }
+    }
+    private async Task OpenBucketAsync(InventoryBucket bucket) { selectedBucket = bucket; rowPage = 0; CloseMemberships(); await LoadRowsAsync(); }
+    private async Task LoadRowsAsync()
+    {
+        if (selectedBucket is null) return;
+        try { rows = await Explorer.RowsAsync(Kind, dimension, selectedBucket.Name, Filters, rowPage); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or ArgumentException)
+        { Logger.LogError(ex, "Could not load {Kind} details.", Kind); rows = null; error = "Inventory details are unavailable."; }
+    }
+    private async Task LoadMembershipsAsync(InventoryRow row)
+    {
+        selectedRow = row; memberPage = 0; memberUserMessage = null; memberUser = null; memberUserGroups = null;
+        await LoadMemberPageAsync();
+    }
+    private async Task LoadMemberPageAsync()
+    {
+        if (selectedRow is null) return;
+        try { memberships = await Explorer.MembershipsAsync(selectedRow.DistinguishedName, Kind == "Groups", memberPage); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        { Logger.LogWarning(ex, "Could not load group membership."); memberships = null; error = ex is InvalidOperationException ? ex.Message : "Group membership is unavailable."; }
+    }
+    private async Task GoMembersAsync(int p) { memberPage = p; await LoadMemberPageAsync(); }
+    private async Task OpenUserAsync(string dn)
+    {
+        try { memberUser = await Explorer.UserByDnAsync(dn); memberUserGroups = null; memberUserMessage = memberUser is null ? "This member is not a collected user." :
+            $"{memberUser.Account} — {memberUser.DisplayName ?? "no display name"} — {(memberUser.Enabled == true ? "enabled" : "disabled")} — last logon {memberUser.LastLogon?.ToLocalTime().ToString("g") ?? "unknown"}"; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not load group member."); memberUser = null; memberUserGroups = null; memberUserMessage = "User details are unavailable."; }
+    }
+    private async Task ShowMemberUserGroupsAsync() { userGroupPage = 0; await LoadUserGroupsAsync(); }
+    private async Task LoadUserGroupsAsync()
+    {
+        if (memberUser is null) return;
+        try { memberUserGroups = await Explorer.MembershipsAsync(memberUser.DistinguishedName, false, userGroupPage); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        { Logger.LogWarning(ex, "Could not load user groups."); memberUserGroups = null; error = "User groups are unavailable."; }
+    }
+    private async Task GoUserGroupsAsync(int p) { userGroupPage = p; await LoadUserGroupsAsync(); }
+    private void CloseMemberships() { selectedRow = null; memberships = null; memberUserMessage = null; memberUser = null; memberUserGroups = null; }
+    private void CloseBucket() { selectedBucket = null; rows = null; CloseMemberships(); }
+    private async Task GoBucketsAsync(int p) { bucketPage = p; CloseBucket(); await LoadBucketsAsync(); }
+    private async Task GoRowsAsync(int p) { rowPage = p; CloseMemberships(); await LoadRowsAsync(); }
+}

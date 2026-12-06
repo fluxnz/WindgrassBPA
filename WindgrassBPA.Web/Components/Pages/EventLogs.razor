@@ -1,0 +1,204 @@
+@page "/event-logs"
+@attribute [Microsoft.AspNetCore.Authorization.Authorize(Policy = "ConfigureWindgrassBPA")]
+@using WindgrassBPA.Core.Entities
+@using System.Text.Json
+@inject EventLogReportService Reports
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<EventLogs> Logger
+
+<PageTitle>Event logs | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">INTELLIGENCE</p><h1>Event logs</h1></div></section>
+@if (message is not null) { <p class="@(failed ? "inline-error" : "success-message")" role="status">@message</p> }
+<section class="dashboard-panel">
+    <details><summary>Event-log account — @(savedAccount ?? "not configured")</summary>
+    <form @onsubmit="SaveCredentialAsync" @onsubmit:preventDefault>
+        <div class="form-grid">
+            <label>Account (DOMAIN\username) <input class="form-control" @bind="account" maxlength="256" required /></label>
+            <label>Password <input class="form-control" type="password" @bind="password" autocomplete="new-password" required /></label>
+        </div>
+        <div class="actions"><button type="submit" class="btn btn-primary" disabled="@busy">Save account</button></div>
+    </form></details>
+</section>
+<section class="dashboard-panel">
+    <details open><summary>@(editingId is null ? "New report" : "Edit report")</summary>
+    <form @onsubmit="SaveReportAsync" @onsubmit:preventDefault>
+        <div class="form-grid">
+            <label>Template
+                <select class="form-control" value="" @onchange="ApplyTemplate">
+                    <option value="">Select…</option>
+                    <option value="failed">Failed authentication</option>
+                    <option value="locked">Account lockouts</option>
+                    <option value="groups">Group membership changes</option>
+                </select></label>
+            <label>Name <input class="form-control" @bind="name" maxlength="200" required /></label>
+            <label>Log <select class="form-control" @bind="logName"><option>Security</option><option>System</option><option>Application</option></select></label>
+            <label>Timeframe
+                <select class="form-control" @bind="timeframe">
+                    <option value="1h">1 hour</option><option value="3h">3 hours</option><option value="6h">6 hours</option>
+                    <option value="9h">9 hours</option><option value="12h">12 hours</option><option value="1d">1 day</option>
+                    <option value="1w">1 week</option><option value="1m">1 month</option>
+                </select></label>
+            <label>Event IDs (blank = all) <input class="form-control" @bind="eventIds" maxlength="1000" placeholder="4625,4740" /></label>
+        </div>
+        <div class="check-list" role="group" aria-label="Domain controllers">
+            @if (controllers.Count == 0) { <span class="table-caption">No domain controllers discovered. Run discovery first.</span> }
+            @foreach (var controller in controllers)
+            {
+                <label><input type="checkbox" checked="@selectedControllers.Contains(controller)" @onchange="args => SelectController(controller, args)" /> @controller</label>
+            }
+        </div>
+        <div class="actions">
+            <label><input type="checkbox" @bind="emailOnCompletion" /> Email on completion</label>
+            <button type="submit" class="btn btn-primary" disabled="@busy">Save report</button>
+            @if (editingId is not null) { <button type="button" class="theme-toggle" @onclick="ResetReport">Cancel</button> }
+        </div>
+    </form></details>
+</section>
+<section class="dashboard-panel">
+    <h2>Saved reports</h2>
+    @if (reports.Count == 0) { <p class="empty-state">No saved reports.</p> }
+    else
+    {
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Name</th><th>Log</th><th>IDs</th><th>Timeframe</th><th>Controllers</th><th>Actions</th></tr></thead><tbody>
+        @foreach (var report in reports)
+        {
+            <tr @key="report.Id"><td>@report.Name</td><td>@report.LogName</td><td>@(report.EventIds.Length == 0 ? "All" : report.EventIds)</td>
+                <td>@report.Timeframe</td><td>@string.Join(", ", ParseControllers(report.ControllersJson))</td>
+                <td><button type="button" class="theme-toggle" @onclick="() => QueueAsync(report.Id)" disabled="@busy">Run</button>
+                    <button type="button" class="theme-toggle" @onclick="() => Edit(report)" disabled="@busy">Edit</button>
+                    <button type="button" class="theme-toggle" @onclick="() => DeleteAsync(report.Id)" disabled="@busy">Delete</button>
+                    <ScheduleEditor ReportId="report.Id" /></td></tr>
+        }
+        </tbody></table></div>
+    }
+</section>
+<section class="dashboard-panel">
+    <div class="panel-heading"><h2>Report runs</h2><button type="button" class="theme-toggle" @onclick="LoadAsync" disabled="@busy">Refresh</button></div>
+    @if (runs.Count == 0) { <p class="empty-state">No report runs yet.</p> }
+    else
+    {
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Report</th><th>Queued</th><th>Status</th><th>Completed</th><th></th></tr></thead><tbody>
+        @foreach (var run in runs)
+        {
+            <tr @key="run.Id"><td>@run.ReportName</td><td>@run.QueuedAtUtc.ToLocalTime().ToString("g")</td><td>@run.Status</td>
+                <td>@(run.CompletedAtUtc?.ToLocalTime().ToString("g") ?? "—")</td>
+                <td><button type="button" class="theme-toggle" @onclick="() => ViewRunAsync(run.Id)" disabled="@busy">View</button></td></tr>
+        }
+        </tbody></table></div>
+    }
+</section>
+@if (selectedRun is not null)
+{
+    <section class="dashboard-panel"><h2>@selectedRun.ReportName — @selectedRun.Status</h2>
+        <p><a class="btn" href="@($"/event-logs/runs/{selectedRun.Id}/export")" download>Download report as JSON</a></p>
+        @if (selectedRun.Error is not null) { <p class="inline-error" role="alert" style="white-space: pre-wrap">@selectedRun.Error</p> }
+        @if (selectedRun.AiInsight is not null) { <h3>Local AI insight</h3><AiOutput Text="@selectedRun.AiInsight" /> }
+        else if (selectedRun.AiError is not null) { <p class="inline-error">@selectedRun.AiError</p> }
+        <p class="table-caption">@(selectedRun.FromUtc is not null ? $"From {selectedRun.FromUtc.Value.ToLocalTime():g} · " : "")@entries.Count events</p>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Time</th><th>Controller</th><th>ID</th><th>Provider</th><th>Event</th></tr></thead><tbody>
+            @foreach (var item in entries.Skip(pageIndex * 20).Take(20))
+            {
+                <tr><td>@(item.TimeCreatedUtc?.ToLocalTime().ToString("g") ?? "—")</td><td>@item.Controller</td><td>@item.EventId</td><td>@item.Provider</td>
+                    <td><details><summary>@(item.Message ?? "View event")</summary><pre style="white-space: pre-wrap">@item.Xml</pre></details></td></tr>
+            }
+        </tbody></table></div>
+        <Pager Page="pageIndex" Total="entries.Count" PageChanged="p => pageIndex = p" />
+    </section>
+}
+
+@code {
+    private List<string> controllers = [];
+    private HashSet<string> selectedControllers = new(StringComparer.OrdinalIgnoreCase);
+    private List<EventLogReport> reports = [];
+    private List<EventLogRunSummary> runs = [];
+    private EventLogRun? selectedRun;
+    private List<EventLogEntry> entries = [];
+    private Guid? editingId;
+    private string? savedAccount, message;
+    private string account = "", password = "", name = "", logName = "Security", eventIds = "", timeframe = "1h";
+    private bool busy, failed, emailOnCompletion;
+    private int pageIndex;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+    private async Task LoadAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) { message = "SQL Server is not configured."; failed = true; return; }
+        try
+        {
+            savedAccount = await Reports.GetCredentialAccountAsync();
+            controllers = await Reports.GetControllersAsync();
+            reports = await Reports.GetReportsAsync();
+            runs = await Reports.GetRunsAsync();
+            if (selectedRun is not null) await ViewRunAsync(selectedRun.Id);
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or JsonException)
+        { Logger.LogError(ex, "Could not load event reports."); message = "Event reports are unavailable. Check discovery, SQL Server and schema provisioning."; failed = true; }
+    }
+    private void SelectController(string controller, ChangeEventArgs args)
+    {
+        if (args.Value is true) selectedControllers.Add(controller); else selectedControllers.Remove(controller);
+    }
+    private void ApplyTemplate(ChangeEventArgs args)
+    {
+        (name, logName, eventIds) = args.Value?.ToString() switch
+        {
+            "failed" => ("Failed authentication", "Security", "4625,4771,4776"),
+            "locked" => ("Account lockouts", "Security", "4740"),
+            "groups" => ("Group membership changes", "Security", "4728,4729,4732,4733,4746,4747,4751,4752,4756,4757,4761,4762"),
+            _ => (name, logName, eventIds)
+        };
+    }
+    private static string[] ParseControllers(string json) => JsonSerializer.Deserialize<string[]>(json) ?? [];
+    private void Edit(EventLogReport report)
+    {
+        editingId = report.Id; name = report.Name; logName = report.LogName; eventIds = report.EventIds; timeframe = report.Timeframe;
+        emailOnCompletion = report.EmailOnCompletion;
+        selectedControllers = new HashSet<string>(ParseControllers(report.ControllersJson), StringComparer.OrdinalIgnoreCase);
+    }
+    private void ResetReport() { editingId = null; name = ""; logName = "Security"; eventIds = ""; timeframe = "1h"; emailOnCompletion = false; selectedControllers.Clear(); }
+    private async Task SaveCredentialAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try { await Reports.SaveCredentialAsync(account, password); savedAccount = account; message = "Event-log account saved."; failed = false; }
+        catch (ArgumentException ex) { message = ex.Message; failed = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Security.Cryptography.CryptographicException or PlatformNotSupportedException)
+        { Logger.LogError("Could not save event-log credentials ({ErrorType}).", ex.GetType().Name); message = "Could not save the account. Check SQL Server and Windows credential protection."; failed = true; }
+        finally { password = ""; busy = false; }
+    }
+    private async Task SaveReportAsync()
+    {
+        if (busy) return;
+        busy = true;
+        try { await Reports.SaveReportAsync(editingId, name, selectedControllers, logName, eventIds, timeframe, emailOnCompletion: emailOnCompletion); ResetReport(); message = "Report saved."; failed = false; await LoadAsync(); }
+        catch (ArgumentException ex) { message = ex.Message; failed = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or JsonException)
+        { Logger.LogError(ex, "Could not save event report."); message = "Could not save the report. Check discovery and SQL Server."; failed = true; }
+        finally { busy = false; }
+    }
+    private async Task QueueAsync(Guid id)
+    {
+        if (busy) return;
+        busy = true;
+        try { await Reports.QueueAsync(id); message = "Report queued for the discovery service."; failed = false; await LoadAsync(); }
+        catch (InvalidOperationException ex) { message = ex.Message; failed = true; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or JsonException)
+        { Logger.LogError(ex, "Could not queue event report."); message = "Could not queue the report."; failed = true; }
+        finally { busy = false; }
+    }
+    private async Task DeleteAsync(Guid id)
+    {
+        if (busy) return;
+        busy = true;
+        try { await Reports.DeleteReportAsync(id); if (editingId == id) ResetReport(); message = "Report deleted. Previous runs are retained."; failed = false; await LoadAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        { Logger.LogError(ex, "Could not delete event report."); message = "Could not delete the report."; failed = true; }
+        finally { busy = false; }
+    }
+    private async Task ViewRunAsync(Guid id)
+    {
+        try { selectedRun = await Reports.GetRunAsync(id); entries = selectedRun.ResultsJson is null ? [] : JsonSerializer.Deserialize<List<EventLogEntry>>(selectedRun.ResultsJson) ?? []; pageIndex = 0; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or JsonException)
+        { Logger.LogError(ex, "Could not load event report run."); message = "Could not load this report run."; failed = true; }
+    }
+}

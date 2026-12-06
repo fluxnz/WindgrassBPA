@@ -1,0 +1,76 @@
+﻿@page "/help"
+
+<PageTitle>Help | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">HELP</p><h1>Help</h1>
+    <p class="lead">Windgrass BPA version @AppVersion.Current</p></div></section>
+<section class="dashboard-panel">
+    <h2>Latest changes · 2.18</h2>
+    <ul>
+        <li>Locked users include a bounded, 48-hour PDC Security log search for possible sources. Managed service accounts are identified where collected; container-based labels are inferred. Navigation section states are saved in a browser cookie.</li>
+        <li>2.17: header AI and setup.</li>
+        <li>Ask AI is available in the header; automated questions are configured under Settings → Schedules.</li>
+        <li>The setup wizard tests and selects a newly configured local AI profile for automatic insights. Required Tools includes optional Npcap status.</li>
+        <li>2.16: navigation, audit and discovery improvements.</li>
+        <li>Discovery and Intelligence navigation has been reorganized. Privileged Accounts is now a separate Discovery page with user, group and computer labels where the inventory identifies them.</li>
+        <li>Extended DC event collection includes lockout details and sensitive group membership changes. A possible correlated failed-logon address is not proof of the lockout cause.</li>
+        <li>Replication collection retains CSV and text diagnostics on failure; AI evidence distinguishes streamed GPO inventory from separately collected settings.</li>
+        <li>2.15: scan history, findings and scheduled AI questions.</li>
+        <li>Scan history includes manual Nmap scans. Findings are sorted by severity and show recursive privileged group memberships from the joined domain.</li>
+        <li>Ask AI questions can be scheduled for delivery to an enabled webhook. Incoming chatbot messages are not supported.</li>
+        <li>Setup includes source-built Nmap without installing Npcap. Windgrass uses only its bundled copy.</li>
+        <li>2.14: wizard and discovery improvements.</li>
+        <li>The setup wizard saves each step when you continue, includes frameworks and can be closed. Scan history shows duration and whether extended checks were attempted.</li>
+        <li>Targeted Nmap scans can be queued for discovered Windows servers. Compliance includes improved DC evidence and a delegation inventory for manual review.</li>
+        <li>2.13: portable Nmap.</li>
+        <li>Earlier setup releases used a locally supplied portable Nmap 7.92 archive.</li>
+        <li>2.12: locally supplied Nmap setup.</li>
+        <li>2.11: PowerShell diagnostic handling.</li>
+        <li>Fixed tool detection and discovery when PowerShell modules emit warnings.</li>
+        <li>2.10: install missing Windows management tools.</li>
+        <li>Setup administrators can install missing Windows management tools from Settings → Required Tools. A separate local service installs only the supported Windows features; it reports errors and restart requirements.</li>
+        <li>2.9: first-time setup and tool availability.</li>
+        <li>First-time setup guides administrators through scan scheduling, AI, OU scope, extended checks, frameworks and SMTP. Settings can be changed later.</li>
+        <li>Settings → Required Tools shows tools checked by the discovery service. Group Policy module discovery is refreshed on each analysis, including after the management tools are installed.</li>
+        <li>2.8: event-log JSON export.</li>
+        <li>Event-log report runs can be downloaded as JSON, including collected events, errors and any AI insight. Downloads are restricted to setup administrators.</li>
+        <li>2.7: Ask AI, findings and scan scope updates.</li>
+        <li>New Ask AI page: ask the local model about your discovered data (locked accounts, password policy, enabled computers per container, a specific user). Every question is staged with fixed instructions that keep answers about this application and ignore attempts to change them.</li>
+        <li>Findings no longer has an Insights tab and lists AI findings in a table; the OU scope tree starts at the domain root with the first level shown; the Compliance collection no longer fails when nmap is not found or on large results.</li>
+        <li>2.6: service account, extended checks, OU scope.</li>
+        <li>The discovery service can run as a domain account or group managed service account (installer fields, or Set-WindgrassBPAServiceAccount.ps1). With extended checks enabled on Settings → Scan scope it also reads domain controller event logs, dcdiag and replication detail, DNS server settings and analyses Group Policy for risky values, stored passwords, and duplicate or conflicting settings. All checks are read-only and feed Insights, Findings and the Dashboard.</li>
+        <li>Settings → Scan scope limits only Users, Computers and Groups collection to chosen OUs (an expandable tree, recursive unless you switch it off); the default is the whole domain. The OU structure is discovered automatically when the service starts, so scope can be set before the first scan.</li>
+        <li>2.5: installer nmap, legacy instance cleanup.</li>
+        <li>Compliance scans use the bundled Nmap for read-only port checks, falling back to a TCP connect check. The uninstaller also removes the legacy Hooch's AD SQL instance and database.</li>
+        <li>2.4: Compliance page and framework control import.</li>
+        <li>New Compliance page and Insights section: selected frameworks are scored (pass, fail, manual, not assessed, not applicable) from read-only evidence collected from the domain controllers (registry, audit policy, services, SMB, password policy, open ports). A starter Microsoft best-practice catalogue is built in.</li>
+        <li>Settings → Frameworks can import a controls CSV per framework (CIS and similar content is licensed, so you supply it). Failing controls feed the Compliance insight, Findings and the Dashboard.</li>
+        <li>2.3: Webhooks tab (SMTP moved there).</li>
+        <li>Settings has a Webhooks tab: add Discord, Mattermost, Telegram, Matrix, Signal, Slack or Teams webhooks (several of each, with unique names), enable them, and pick one as the alert destination. SMTP moved there from the Email tab.</li>
+        <li>2.2: Findings built from section Insights, Frameworks tab, automatic scan history refresh.</li>
+        <li>Findings are now a combined list of key issues derived only from each section's Insights; they resolve when that section no longer reports them, and the Dashboard counts the open ones.</li>
+        <li>Failed Insights show the cause, and AI Logs keeps the last failure with its prompt and response. AI requests may now run up to 20 minutes.</li>
+        <li>Settings has a Frameworks tab to choose benchmarks (such as CIS) for later comparison.</li>
+        <li>Scan history refreshes automatically; "AI Insights" is now just "Insights".</li>
+        <li>2.1: product renamed to Windgrass BPA.</li>
+        <li>AI insights are a tab on each page; Reassess refreshes that section, then Findings and the Dashboard.</li>
+        <li>Settings has AI Assistant, Schedules and Webhooks tabs; AI analysis can follow its own schedule.</li>
+        <li>AI connections are tested every 5 minutes and shown in the model tables with a timestamp.</li>
+        <li>Compact filters, small pager buttons (20 rows per page), tables for sites and a shorter Event logs page.</li>
+    </ul>
+</section>
+<section class="dashboard-panel">
+    <h2>README</h2>
+    <pre style="white-space: pre-wrap; overflow-wrap: anywhere">@readme</pre>
+</section>
+
+@code {
+    private string readme = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var stream = typeof(AppVersion).Assembly.GetManifestResourceStream("WindgrassBPA.README.md")
+            ?? throw new InvalidOperationException("The embedded README is unavailable.");
+        using var reader = new StreamReader(stream);
+        readme = await reader.ReadToEndAsync();
+    }
+}

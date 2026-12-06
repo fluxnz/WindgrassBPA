@@ -1,0 +1,53 @@
+@using WindgrassBPA.Discovery.PowerShell
+@inject DirectoryInventoryService Inventory
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<PagedDiscoveryModule> Logger
+
+<PageTitle>@Title | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">DIRECTORY</p><h1>@Title</h1></div></section>
+<section class="dashboard-panel">
+<SectionTabs Section="@Module.ToString()">
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    else if (!DatabaseStatus.ConnectionStringConfigured) { <p class="empty-state">Configure SQL Server to view discovery data.</p> }
+    else if (snapshot?.LastSuccessAtUtc is null) { <p class="empty-state">No successful collection yet.</p>
+        @if (snapshot?.Error is not null) { <p class="inline-error">@snapshot.Error</p> } }
+    else
+    {
+        @if (snapshot.Error is not null) { <p class="inline-error">Latest collection failed: @snapshot.Error. Showing the previous successful snapshot.</p> }
+        <form class="filter-bar" @onsubmit="ApplyFilterAsync" @onsubmit:preventDefault>
+            <input class="form-control" @bind="filter" maxlength="200" placeholder="Filter…" aria-label="Filter" />
+            <button type="submit" class="theme-toggle">Apply</button>
+            <span class="table-caption">@snapshot.Total records · collected @snapshot.LastSuccessAtUtc.Value.ToLocalTime().ToString("g")</span>
+        </form>
+        <div class="table-scroll"><table class="data-table"><thead><tr><th>Name</th><th>Type</th><th>Detail</th><th>Related</th></tr></thead><tbody>
+            @foreach (var item in snapshot.Items) { <tr><td>@item.Name</td><td>@item.Type</td><td>
+                @if (Module == PowerShellDiscoveryCommand.DomainControllerEventLogs && !string.IsNullOrWhiteSpace(item.Detail))
+                {
+                    <details class="event-detail"><summary><span>@item.Detail</span></summary><pre class="diagnostic-output">@item.Detail</pre></details>
+                }
+                else { @item.Detail }
+                </td><td>@item.Related</td></tr> }
+        </tbody></table></div>
+        <Pager Page="page" Total="snapshot.Total" PageChanged="GoAsync" />
+    }
+</SectionTabs>
+</section>
+
+@code {
+    [Parameter, EditorRequired] public PowerShellDiscoveryCommand Module { get; set; }
+    [Parameter, EditorRequired] public string Title { get; set; } = "";
+    private ModuleInventoryPage? snapshot;
+    private string? error;
+    private string filter = "";
+    private int page;
+    protected override async Task OnParametersSetAsync() { page = 0; filter = ""; await LoadAsync(); }
+    private async Task LoadAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try { snapshot = await Inventory.GetModulePageAsync(Module, filter, page); error = null; }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        { Logger.LogError(ex, "Could not load {Module} records.", Module); error = "Discovery records are unavailable."; }
+    }
+    private async Task ApplyFilterAsync() { page = 0; await LoadAsync(); }
+    private async Task GoAsync(int target) { page = target; await LoadAsync(); }
+}

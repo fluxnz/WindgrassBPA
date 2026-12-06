@@ -1,0 +1,223 @@
+@page "/scans"
+@using WindgrassBPA.Core.Entities
+@using WindgrassBPA.Core.Validation
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DomainConfiguration DomainConfiguration
+@inject DiscoveryQueueService ScanQueue
+@inject NmapScanService Nmap
+@inject DiscoveryReadiness Readiness
+@implements IAsyncDisposable
+@inject ILogger<Scans> Logger
+
+<PageTitle>Scan History | Windgrass BPA</PageTitle>
+
+<section class="dashboard-header">
+    <div>
+        <p class="eyebrow">ADMINISTRATION</p>
+        <h1>Scan history</h1>
+        <p class="lead">Queue read-only Active Directory inventory collection and review job status.</p>
+    </div>
+</section>
+
+<section class="dashboard-panel">
+    <div class="panel-heading">
+        <div>
+            <h2>Read-only discovery</h2>
+            <p>Collect directory inventory and diagnostics without modifying Active Directory.</p>
+        </div>
+    </div>
+    @if (readinessReason is not null)
+    {
+        <p class="capability-notice" role="status">@readinessReason Historical scan records remain viewable.</p>
+    }
+    @if (!DatabaseStatus.ConnectionStringConfigured)
+    {
+        <p class="empty-state">Configure SQL Server to enable queued scans and scan history.</p>
+    }
+    else
+    {
+        <button type="button" class="btn btn-primary scan-button" @onclick="QueueScanAsync" disabled="@(readinessReason is not null || queueing)">
+            @(queueing ? "Queueing…" : "Run read-only scan")
+        </button>
+        <AuthorizeView Policy="ConfigureWindgrassBPA"><Authorized><ScheduleEditor /></Authorized></AuthorizeView>
+        @if (message is not null)
+        {
+            <p class="@(lastQueueSucceeded ? "success-message" : "inline-error")" role="status">@message</p>
+        }
+    }
+</section>
+
+<section class="dashboard-panel">
+    <div class="panel-heading">
+        <h2>Recent scans</h2>
+    </div>
+    @if (!DatabaseStatus.ConnectionStringConfigured)
+    {
+        <p class="empty-state">Scan history requires a configured database.</p>
+    }
+    else if (error is not null)
+    {
+        <p class="inline-error" role="alert">@error</p>
+    }
+    else if (scans is null)
+    {
+        <p class="empty-state">Loading scan history…</p>
+    }
+    else if (scans.Count == 0)
+    {
+        <p class="empty-state">No scans have been queued.</p>
+    }
+    else
+    {
+        <div class="table-scroll">
+            <table class="data-table">
+                <thead><tr><th>Started / queued</th><th>Target</th><th>Module</th><th>Status</th><th>Extended</th><th>Completed</th><th>Duration</th><th>Error</th></tr></thead>
+                <tbody>
+                    @foreach (var scan in scans)
+                    {
+                        <tr @key="scan.Id">
+                            <td>@scan.Started.ToLocalTime().ToString("g")</td><td>@scan.Target</td>
+                            <td>@if (scan.IsNmap) { <a href="/nmap-scans">Nmap</a> } else { @scan.Module }</td><td><span class="scan-status status-@scan.Status.ToLowerInvariant()">@scan.Status</span></td>
+                            <td>@(scan.IsNmap ? "—" : scan.Extended is true ? "Yes" : scan.Extended is false ? "No" : "Unknown")</td>
+                            <td>@(scan.CompletedAtUtc?.ToLocalTime().ToString("g") ?? "—")</td>
+                            <td>@(scan.CompletedAtUtc is { } completed && scan.ActualStart is { } started ? (completed - started).ToString(@"d\.hh\:mm\:ss") : "—")</td>
+                            <td>@(scan.Error ?? "—")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</section>
+
+@code {
+    private sealed record HistoryRow(Guid Id, DateTimeOffset Started, DateTimeOffset? ActualStart, string Target, string Module,
+        string Status, bool? Extended, DateTimeOffset? CompletedAtUtc, string? Error, bool IsNmap);
+    private List<HistoryRow>? scans;
+    private string? error;
+    private string? message;
+    private string? readinessReason;
+    private bool queueing;
+    private bool lastQueueSucceeded;
+
+    private CancellationTokenSource? refreshCancellation;
+    private Task? refreshTask;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await UpdateReadinessAsync();
+        await LoadScansAsync();
+    }
+
+    protected override Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && DatabaseStatus.ConnectionStringConfigured)
+        {
+            refreshCancellation = new CancellationTokenSource();
+            refreshTask = RefreshLoopAsync(refreshCancellation.Token);
+        }
+        return Task.CompletedTask;
+    }
+
+    private async Task RefreshLoopAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(token))
+                await InvokeAsync(async () => { await LoadScansAsync(); StateHasChanged(); });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (refreshCancellation is null) return;
+        refreshCancellation.Cancel();
+        if (refreshTask is not null) await refreshTask;
+        refreshCancellation.Dispose();
+    }
+
+    private async Task QueueScanAsync()
+    {
+        if (queueing)
+        {
+            return;
+        }
+
+        queueing = true;
+        try
+        {
+            var result = await ScanQueue.QueueReadOnlyScanAsync();
+            message = result.Message;
+            lastQueueSucceeded = result.Queued;
+            if (result.Queued)
+            {
+                await LoadScansAsync();
+            }
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not queue a read-only Active Directory scan.");
+            message = "The scan could not be queued. Check SQL Server connectivity and schema provisioning.";
+            lastQueueSucceeded = false;
+        }
+        finally
+        {
+            queueing = false;
+        }
+    }
+
+    private async Task LoadScansAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured)
+        {
+            return;
+        }
+
+        try
+        {
+            var discovery = await ScanQueue.GetRecentScansAsync();
+            var nmap = await Nmap.RecentAsync();
+            scans = discovery.Select(s => new HistoryRow(s.Id, s.StartedAtUtc, s.StartedAtUtc, s.DomainId.ToString(),
+                    s.Module, s.Status.ToString(), s.ExtendedChecksUsed, s.CompletedAtUtc, s.ErrorSummary, false))
+                .Concat(nmap.Select(s => new HistoryRow(s.Id, s.StartedAtUtc ?? s.QueuedAtUtc, s.StartedAtUtc,
+                    s.HostName, "Nmap", s.Status, null, s.CompletedAtUtc, s.Error, true)))
+                .OrderByDescending(s => s.Started).Take(100).ToList();
+            error = null;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load scan history.");
+            error = "Scan history is unavailable. Check SQL Server connectivity and schema provisioning.";
+        }
+    }
+
+    private async Task UpdateReadinessAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured)
+        {
+            readinessReason = "Configure SQL Server before queuing discovery.";
+            return;
+        }
+
+        readinessReason = Readiness.GetUnavailableReason();
+        if (readinessReason is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!DnsDomainName.IsValid(await DomainConfiguration.GetAsync()))
+            {
+                readinessReason = "This computer's Active Directory DNS domain could not be determined.";
+            }
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not verify scan configuration.");
+            readinessReason = "Scan readiness is unavailable because the computer's domain could not be determined.";
+        }
+    }
+}

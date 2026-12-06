@@ -1,0 +1,79 @@
+@inherits LayoutComponentBase
+@inject DomainConfiguration DomainConfiguration
+@inject ILogger<MainLayout> Logger
+@inject NavigationManager Navigation
+@inject AskAiNavigationState Questions
+
+<div class="page">
+    <div class="sidebar">
+        <a class="brand" href="/" aria-label="Windgrass BPA home">
+            <img class="brand-mark" src="@Assets["images/WindgrassBPA-logo.png"]" alt="" />
+            <span><strong>Windgrass BPA</strong><small>READ-ONLY BY DESIGN</small></span>
+        </a>
+        <NavMenu />
+    </div>
+
+    <main>
+        <header class="top-bar">
+            <AuthorizeView Policy="ConfigureWindgrassBPA">
+                <Authorized>
+                    <form class="header-ask" @onsubmit="SubmitQuestion" @onsubmit:preventDefault>
+                        <input class="form-control" type="search" placeholder="Ask AI" aria-label="Ask AI" maxlength="@AskAiService.MaxQuestionLength" @bind="question" @bind:event="oninput" />
+                        <button type="submit" class="theme-toggle" disabled="@string.IsNullOrWhiteSpace(question)">Ask</button>
+                    </form>
+                </Authorized>
+            </AuthorizeView>
+            <div class="top-bar-actions">
+                <a href="/help">Help · v@(AppVersion.Current)</a>
+                <button type="button" class="theme-toggle" id="theme-toggle" aria-pressed="false">Dark mode</button>
+                <AuthorizeView>
+                    <Authorized>
+                        <span class="user-identity">
+                            @context.User.Identity?.Name
+                            <small>Domain: @domainDisplay</small>
+                        </span>
+                    </Authorized>
+                </AuthorizeView>
+            </div>
+
+            @code {
+                private string domainDisplay = "Not configured";
+                private string question = "";
+
+                private void SubmitQuestion()
+                {
+                    if (string.IsNullOrWhiteSpace(question)) return;
+                    Questions.Submit(question.Trim());
+                    question = "";
+                    Navigation.NavigateTo("/ask-ai");
+                }
+
+                protected override async Task OnInitializedAsync()
+                {
+                    try
+                    {
+                        var domain = await DomainConfiguration.GetAsync();
+                        domainDisplay = domain ?? "Not configured";
+                    }
+                    catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+                    {
+                        Logger.LogWarning(ex, "Unable to load the configured discovery domain.");
+                        domainDisplay = "Unavailable";
+                    }
+                }
+            }
+        </header>
+        <article class="content">
+            <AuthorizeView Policy="ConfigureWindgrassBPA">
+                <Authorized><SetupPrompt /></Authorized>
+            </AuthorizeView>
+            @Body
+        </article>
+    </main>
+</div>
+
+<div id="blazor-error-ui" data-nosnippet>
+    An unexpected error occurred.
+    <a href="." class="reload">Reload</a>
+    <span class="dismiss">×</span>
+</div>

@@ -1,0 +1,83 @@
+@page "/compliance"
+@using WindgrassBPA.Web
+@inject ComplianceService ComplianceData
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<Compliance> Logger
+
+<PageTitle>Compliance | Windgrass BPA</PageTitle>
+
+<section class="dashboard-header">
+    <div>
+        <p class="eyebrow">READ-ONLY DISCOVERY</p>
+        <h1>Compliance</h1>
+    </div>
+</section>
+
+<section class="dashboard-panel">
+<SectionTabs Section="Compliance" DataLabel="Control results">
+    @if (error is not null)
+    {
+        <p class="inline-error" role="alert">@error</p>
+    }
+    else if (!DatabaseStatus.ConnectionStringConfigured)
+    {
+        <p class="empty-state">Configure SQL Server to view compliance results.</p>
+    }
+    else if (results is null)
+    {
+        <p class="empty-state">Loading…</p>
+    }
+    else if (results.Count == 0)
+    {
+        <p class="empty-state">No framework with controls is selected. Choose one under <a href="/settings/frameworks">Settings → Frameworks</a> and run a scan.</p>
+    }
+    else
+    {
+        <div class="filter-bar">
+            <select class="form-control" @bind="status" aria-label="Filter by result">
+                <option value="">All results</option>
+                @foreach (var value in Enum.GetValues<ControlStatus>()) { <option value="@value">@value</option> }
+            </select>
+        </div>
+        @foreach (var framework in results)
+        {
+            var rows = framework.Results.Where(r => status == "" || r.Status.ToString() == status).ToList();
+            <h3>@framework.FrameworkId</h3>
+            <p class="table-caption">
+                @framework.Results.Count(r => r.Status == ControlStatus.Pass) pass ·
+                @framework.Results.Count(r => r.Status == ControlStatus.Fail) fail ·
+                @framework.Results.Count(r => r.Status == ControlStatus.Manual) manual ·
+                @framework.Results.Count(r => r.Status == ControlStatus.NotAssessed) not assessed ·
+                @framework.Results.Count(r => r.Status == ControlStatus.NotApplicable) not applicable
+                @if (framework.CollectedAtUtc is not null) { <span> · evidence collected @framework.CollectedAtUtc.Value.ToLocalTime().ToString("g")</span> }
+            </p>
+            <div class="table-scroll"><table class="data-table">
+                <thead><tr><th>Control</th><th>Title</th><th>Severity</th><th>Result</th><th>Observed</th></tr></thead>
+                <tbody>
+                    @foreach (var row in rows)
+                    {
+                        <tr @key="row.Control.ControlId"><td>@row.Control.ControlId</td><td>@row.Control.Title</td><td>@row.Control.Severity</td><td>@row.Status</td><td>@row.Observed</td></tr>
+                    }
+                </tbody>
+            </table></div>
+        }
+    }
+</SectionTabs>
+</section>
+
+@code {
+    private List<FrameworkResults>? results;
+    private string? error;
+    private string status = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) return;
+        try { results = await ComplianceData.EvaluateAsync(); }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        {
+            Logger.LogError(ex, "Could not load compliance results.");
+            error = "Compliance data is unavailable. Check SQL Server connectivity and schema provisioning.";
+        }
+    }
+}

@@ -1,0 +1,8 @@
+@page "/dc-event-logs"
+@using WindgrassBPA.Discovery.PowerShell
+
+<section class="dashboard-panel">
+    <p>Extended discovery collects the last seven days of DC audit events. Lockouts show event 4740 details and, when available, a possible matching event 4625 source address; this correlation does not prove the cause. Group membership audit events are limited to Domain, Schema and Enterprise Admins, built-in administrative/operator groups, and groups configured under Settings → Webhooks → Alerts.</p>
+    <p>Security log access and the relevant Windows audit policies are required. Collection limits and access errors appear as collection gaps.</p>
+</section>
+<PagedDiscoveryModule Module="PowerShellDiscoveryCommand.DomainControllerEventLogs" Title="DC Event Logs" />

@@ -1,0 +1,134 @@
+@using WindgrassBPA.Core.Entities
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject DirectoryInventoryService Inventory
+@inject DiscoveryReadiness Readiness
+@inject ILogger<InventoryTable> Logger
+
+@if (!DatabaseStatus.ConnectionStringConfigured)
+{
+    <p class="empty-state">Configure SQL Server to store and view directory inventory.</p>
+}
+else if (error is not null)
+{
+    <p class="inline-error" role="alert">@error</p>
+}
+else if (Readiness.GetUnavailableReason() is { } unavailableReason)
+{
+    <p class="capability-notice" role="status">@unavailableReason Previously collected inventory remains available below.</p>
+}
+
+@if (loaded)
+{
+    @if (rowCount == 0)
+    {
+        <p class="empty-state">No @Kind.ToString().ToLowerInvariant() have been collected yet. Start a read-only scan from Scan History on a domain-joined host.</p>
+    }
+    else
+    {
+        <p class="table-caption">Showing the first @rowCount records, ordered by account name.</p>
+        <div class="table-scroll">
+            @if (Kind == InventoryKind.Users)
+            {
+                <table class="data-table">
+                    <thead><tr><th>Display name</th><th>Account</th><th>UPN</th><th>Status</th><th>Last seen</th></tr></thead>
+                    <tbody>
+                        @foreach (var user in users!)
+                        {
+                            <tr @key="user.ObjectGuid">
+                                <td>@(user.DisplayName ?? "—")</td><td>@user.SamAccountName</td><td>@(user.UserPrincipalName ?? "—")</td>
+                                <td>@(user.Enabled ? "Enabled" : "Disabled")</td><td>@user.LastSeenAtUtc.ToLocalTime().ToString("g")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else if (Kind == InventoryKind.Computers)
+            {
+                <table class="data-table">
+                    <thead><tr><th>Account</th><th>DNS name</th><th>Operating system</th><th>Status</th><th>Last seen</th></tr></thead>
+                    <tbody>
+                        @foreach (var computer in computers!)
+                        {
+                            <tr @key="computer.ObjectGuid">
+                                <td>@computer.SamAccountName</td><td>@(computer.DnsHostName ?? "—")</td><td>@(computer.OperatingSystem ?? "—")</td>
+                                <td>@(computer.Enabled ? "Enabled" : "Disabled")</td><td>@computer.LastSeenAtUtc.ToLocalTime().ToString("g")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else
+            {
+                <table class="data-table">
+                    <thead><tr><th>Group</th><th>Account</th><th>Description</th><th>Last seen</th></tr></thead>
+                    <tbody>
+                        @foreach (var group in groups!)
+                        {
+                            <tr @key="group.ObjectGuid">
+                                <td>@group.DistinguishedName</td><td>@group.SamAccountName</td><td>@(group.Description ?? "—")</td>
+                                <td>@group.LastSeenAtUtc.ToLocalTime().ToString("g")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public InventoryKind Kind { get; set; }
+
+    private List<UserAccount>? users;
+    private List<ComputerAccount>? computers;
+    private List<SecurityGroup>? groups;
+    private int rowCount;
+    private bool loaded;
+    private string? error;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured)
+        {
+            return;
+        }
+
+        try
+        {
+            switch (Kind)
+            {
+                case InventoryKind.Users:
+                    users = await Inventory.GetUsersAsync();
+                    rowCount = users.Count;
+                    break;
+                case InventoryKind.Computers:
+                    computers = await Inventory.GetComputersAsync();
+                    rowCount = computers.Count;
+                    break;
+                case InventoryKind.Groups:
+                    groups = await Inventory.GetGroupsAsync();
+                    rowCount = groups.Count;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(Kind), Kind, "Unsupported inventory page.");
+            }
+
+            loaded = true;
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException)
+        {
+            Logger.LogError(ex, "Could not load {InventoryKind} inventory.", Kind);
+            error = "Inventory is unavailable. Check SQL Server connectivity and schema provisioning.";
+        }
+    }
+}
+
+@code {
+    public enum InventoryKind
+    {
+        Users,
+        Computers,
+        Groups
+    }
+}

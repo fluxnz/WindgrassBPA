@@ -1,0 +1,70 @@
+@page "/sites"
+@using WindgrassBPA.Discovery.PowerShell
+@inject DomainConfiguration DomainConfiguration
+@inject DirectoryInventoryService Inventory
+@inject DatabaseConfigurationStatus DatabaseStatus
+@inject ILogger<Sites> Logger
+
+<PageTitle>Sites &amp; Subnets | Windgrass BPA</PageTitle>
+<section class="dashboard-header"><div><p class="eyebrow">DIRECTORY</p><h1>Sites &amp; Subnets</h1></div></section>
+<section class="dashboard-panel">
+<SectionTabs Section="SitesAndSubnets">
+    @if (error is not null) { <p class="inline-error" role="alert">@error</p> }
+    else if (sites?.LastSuccessAtUtc is null) { <p class="empty-state">No successful site discovery yet.</p> }
+    else
+    {
+        <p class="table-caption">Sites collected @sites.LastSuccessAtUtc.Value.ToLocalTime().ToString("g").
+            Controllers: @(controllers?.LastSuccessAtUtc?.ToLocalTime().ToString("g") ?? "not collected").</p>
+        @if (sites.Error is not null) { <p class="inline-error">Latest site discovery failed: @sites.Error</p> }
+        @if (controllers?.Error is not null) { <p class="inline-error">Latest controller discovery failed: @controllers.Error</p> }
+        @foreach (var site in sites.Items.Where(i => i.Type == "Site"))
+        {
+            var subnets = sites.Items.Where(i => i.Type == "Subnet" && SameSite(i.Related, site)).ToList();
+            var dcs = controllers?.Items.Where(i => SameSite(i.Related, site)).ToList() ?? [];
+            <details open><summary>@site.Name — @dcs.Count controllers, @subnets.Count subnets</summary>
+                @if (dcs.Count + subnets.Count == 0) { <p class="table-caption">Nothing collected.</p> }
+                else
+                {
+                    <div class="table-scroll"><table class="data-table site-table"><colgroup><col /><col /></colgroup><thead><tr><th>Type</th><th>Name</th></tr></thead><tbody>
+                        @foreach (var dc in dcs) { <tr><td>Domain controller</td><td>@dc.Name</td></tr> }
+                        @foreach (var subnet in subnets) { <tr><td>Subnet</td><td>@subnet.Name</td></tr> }
+                    </tbody></table></div>
+                }
+            </details>
+        }
+        @if (unmatchedSubnets.Count > 0 || unmatchedControllers.Count > 0)
+        {
+            <details open><summary>Unassigned or unmatched — @unmatchedControllers.Count controllers, @unmatchedSubnets.Count subnets</summary>
+                <div class="table-scroll"><table class="data-table site-table"><colgroup><col /><col /><col /></colgroup><thead><tr><th>Type</th><th>Name</th><th>Site</th></tr></thead><tbody>
+                    @foreach (var item in unmatchedControllers) { <tr><td>Domain controller</td><td>@item.Name</td><td>@item.Related</td></tr> }
+                    @foreach (var item in unmatchedSubnets) { <tr><td>Subnet</td><td>@item.Name</td><td>@item.Related</td></tr> }
+                </tbody></table></div>
+            </details>
+        }
+    }
+</SectionTabs>
+</section>
+
+@code {
+    private ModuleInventory? sites, controllers;
+    private string? error;
+    private List<WindgrassBPA.Core.Entities.DiscoveryItem> unmatchedSubnets = [], unmatchedControllers = [];
+    private static bool SameSite(string? related, WindgrassBPA.Core.Entities.DiscoveryItem site) =>
+        !string.IsNullOrEmpty(related) && (string.Equals(related, site.Name, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(related, site.Detail, StringComparison.OrdinalIgnoreCase));
+    protected override async Task OnInitializedAsync()
+    {
+        if (!DatabaseStatus.ConnectionStringConfigured) { error = "SQL Server is not configured."; return; }
+        try
+        {
+            var domain = await DomainConfiguration.GetAsync() ?? throw new InvalidOperationException("The host domain is unavailable.");
+            sites = await Inventory.GetModuleAsync(domain, PowerShellDiscoveryCommand.SitesAndSubnets);
+            controllers = await Inventory.GetModuleAsync(domain, PowerShellDiscoveryCommand.DomainControllers);
+            var siteItems = sites?.Items.Where(i => i.Type == "Site").ToList() ?? [];
+            unmatchedSubnets = sites?.Items.Where(i => i.Type == "Subnet" && !siteItems.Any(s => SameSite(i.Related, s))).ToList() ?? [];
+            unmatchedControllers = controllers?.Items.Where(i => !siteItems.Any(s => SameSite(i.Related, s))).ToList() ?? [];
+        }
+        catch (Exception ex) when (ex is Microsoft.Data.SqlClient.SqlException or InvalidOperationException or System.Text.Json.JsonException)
+        { Logger.LogError(ex, "Could not load sites and subnets."); error = "Sites and subnets are unavailable."; }
+    }
+}
