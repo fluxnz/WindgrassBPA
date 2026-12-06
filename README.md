@@ -2,13 +2,28 @@
 
 Windgrass BPA is a read-only Active Directory best practices analyser. It brings information about your domain together in one place, helping you review your environment and investigate findings.
 
+## Ask AI about your domain
+
+Turn your discovered directory data into answers with **Ask AI**. Enter a question in the header and a configured local AI model can help you explore your environment without digging through individual pages.
+
+Try questions such as:
+
+- "Which accounts are locked out?" and "How many locked accounts are there?"
+- "What is the domain password policy?" or "What is the account lockout threshold?"
+- "How many members are in Domain Admins?"
+- "How many users and computers are enabled in the domain?"
+- "Is the user account `j.smith` enabled, and when did they last log on?"
+- "Which containers have the most computers?"
+
+Use the locked-users page to investigate possible lockout sources alongside the AI's answers. You can also schedule questions under **Settings > Schedules** and send answers to a configured outbound webhook. Answers are advisory and use collected data, so review them alongside the underlying results.
+
 ## How it works
 
 The website runs in IIS and uses Windows authentication. A separate discovery service collects data from the domain and saves it in SQL Server. You can run scans manually or on a schedule, then browse the results on the dashboard and directory pages.
 
 - **Discovery:** Explore users, computers, groups, privileged accounts, Group Policy, DNS, domain controllers and replication. The locked-users page refreshes regularly, and privileged-account views include recursive membership and collected account types.
 - **Findings and compliance:** Review findings and collected evidence against the built-in starter controls or controls you import, with support for manual review.
-- **Insights and Ask AI:** Optionally connect a local AI model for advisory insights and ask questions from the header about selected data, such as locked users, account status and password policy. Schedule questions under **Settings > Schedules** to send answers to a configured outbound webhook. Review AI answers alongside the underlying results.
+- **Insights and Ask AI:** Connect a local AI model for advisory insights and ask natural-language questions about your discovered directory data.
 - **Event logs and alerts:** Run event-log reports, download report runs as JSON, and send alerts for configured locked accounts or group membership changes through email or supported webhooks. Event-log reports need a separate account with access to the selected controllers.
 - **Nmap scans:** Queue a targeted TCP and service scan of a discovered Windows server, including SMB, TLS and MS17-010 checks.
 
